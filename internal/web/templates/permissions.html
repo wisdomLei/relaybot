@@ -1,0 +1,306 @@
+{{define "permissions_content"}}
+<div id="permissions-content" data-plugin="{{.Permissions.PluginID}}">
+{{if not .Permissions.Plugins}}
+<div class="card">
+  <div class="empty">
+    <strong>还没有可配置的插件</strong>
+    先在插件页安装并注册插件，再回来配置权限。
+  </div>
+</div>
+{{else}}
+
+<div class="tabs" data-permissions-tabs>
+  <button class="tab active" type="button" data-permission-tab="plugins">插件权限</button>
+  <button class="tab" type="button" data-permission-tab="groups">群管理员 <span class="count">{{len .Permissions.GroupAdminCards}}</span></button>
+</div>
+
+<div class="tab-panel active" data-permission-panel="plugins">
+  <div class="card">
+    <form method="get" action="/permissions" class="row">
+      <label class="field" style="max-width:360px;margin:0;">
+        <select name="plugin" data-combo data-free="false" data-auto-submit data-placeholder="输入插件名或 ID 筛选…">
+          {{range .Permissions.Plugins}}
+          <option value="{{.ID}}" {{if eq .ID $.Permissions.PluginID}}selected{{end}}>{{.Name}}（{{.ID}}）</option>
+          {{end}}
+        </select>
+      </label>
+      <span class="muted">{{.Permissions.PluginName}} <span class="mono">{{.Permissions.PluginID}}</span></span>
+      <noscript><button class="sm" type="submit">切换</button></noscript>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>全局策略</h2>
+      <span class="status-dot {{if .Permissions.GlobalEnabled}}on{{else}}off{{end}}" title="{{if .Permissions.GlobalEnabled}}全局启用{{else}}全局停用{{end}}"></span>
+    </div>
+    <form method="post" action="/permissions/policy" data-autosave>
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="plugin" value="{{.Permissions.PluginID}}">
+      <input type="hidden" name="default" value="1">
+      <div class="group-controls">
+        <div class="control">
+          <span class="label">状态</span>
+          <div class="seg" role="group" aria-label="全局状态">
+            <label><input type="radio" name="enabled_mode" value="on" {{if .Permissions.GlobalEnabled}}checked{{end}}><span class="on">启动</span></label>
+            <label><input type="radio" name="enabled_mode" value="off" {{if not .Permissions.GlobalEnabled}}checked{{end}}><span class="off">停用</span></label>
+          </div>
+        </div>
+        <div class="control">
+          <span class="label">唤醒</span>
+          <div class="seg" role="group" aria-label="全局唤醒">
+            <label><input type="radio" name="mention_mode" value="require" {{if ne .Permissions.GlobalMention "never"}}checked{{end}}><span class="warn">需要唤醒</span></label>
+            <label><input type="radio" name="mention_mode" value="never" {{if eq .Permissions.GlobalMention "never"}}checked{{end}}><span>无需唤醒</span></label>
+          </div>
+        </div>
+      </div>
+      <noscript><div class="row" style="margin-top:10px;"><button class="primary sm" type="submit">保存</button></div></noscript>
+    </form>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>群例外</h2>
+      <span class="muted">{{len .Permissions.Groups}} 个群</span>
+    </div>
+    <p class="policy-note">未添加的群跟随全局策略；卡片内的「跟随」表示单独跟随全局的对应开关。</p>
+
+    {{range .Permissions.Groups}}
+    {{$group := .}}
+    <div class="group-card" data-group="{{$group.ID}}">
+      <div class="group-head">
+        <div class="group-ident">
+          <strong>{{.Title}}</strong>
+          {{if ne .Title .ID}}<span class="muted mono">{{.ID}}</span>{{end}}
+        </div>
+        <div class="row">
+          {{if $.Permissions.NamesReady}}
+          <form class="inline" method="post" action="/permissions/names">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+            <input type="hidden" name="group" value="{{$group.ID}}">
+            <button class="ghost sm" type="submit" title="从微信读取群名和成员昵称，低频调用">同步名称</button>
+          </form>
+          {{end}}
+          <form method="post" action="/permissions/policy" data-confirm="删除该群的例外策略？插件管理员和成员例外也会一并移除。">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+            <input type="hidden" name="group" value="{{$group.ID}}">
+            <input type="hidden" name="action" value="delete">
+            <button class="icon" type="submit" title="删除群例外" aria-label="删除群例外">
+              <svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+            </button>
+          </form>
+        </div>
+      </div>
+
+      <form method="post" action="/permissions/policy" data-autosave>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+        <input type="hidden" name="group" value="{{$group.ID}}">
+        <div class="group-controls">
+          <div class="control">
+            <span class="label">状态</span>
+            <div class="seg" role="group" aria-label="群状态">
+              <label><input type="radio" name="enabled_mode" value="inherit" {{if eq .EnabledMode "inherit"}}checked{{end}}><span>跟随</span></label>
+              <label><input type="radio" name="enabled_mode" value="on" {{if eq .EnabledMode "on"}}checked{{end}}><span class="on">启用</span></label>
+              <label><input type="radio" name="enabled_mode" value="off" {{if eq .EnabledMode "off"}}checked{{end}}><span class="off">停用</span></label>
+            </div>
+          </div>
+          <div class="control">
+            <span class="label">唤醒</span>
+            <div class="seg" role="group" aria-label="群唤醒">
+              <label><input type="radio" name="mention_mode" value="inherit" {{if eq .MentionMode "inherit"}}checked{{end}}><span>跟随</span></label>
+              <label><input type="radio" name="mention_mode" value="require" {{if eq .MentionMode "require"}}checked{{end}}><span class="warn">需要</span></label>
+              <label><input type="radio" name="mention_mode" value="never" {{if eq .MentionMode "never"}}checked{{end}}><span>不需要</span></label>
+            </div>
+          </div>
+          <noscript><button class="sm" type="submit">保存</button></noscript>
+        </div>
+      </form>
+
+      <div class="group-section">
+        <h3>插件管理员 · {{$.Permissions.PluginName}}</h3>
+        <form method="post" action="/permissions/plugin-admin" class="add-inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+          <input type="hidden" name="group" value="{{$group.ID}}">
+          <input type="hidden" name="action" value="add">
+          <select name="username" data-combo data-free="wxid" data-placeholder="输入昵称或 wxid 筛选…">
+            <option value="">选择成员…</option>
+            {{range .Members}}<option value="{{.ID}}" data-search="{{.Search}}">{{.Name}}（{{.ID}}）</option>{{end}}
+          </select>
+          <button class="sm" type="submit">添加</button>
+        </form>
+        <ul class="member-list">
+          {{range .PluginAdmins}}
+          <li>
+            <span class="member-name">{{.Name}}</span><span class="member-id">{{.ID}}</span>
+            <form class="inline" method="post" action="/permissions/plugin-admin">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+              <input type="hidden" name="group" value="{{$group.ID}}">
+              <input type="hidden" name="username" value="{{.ID}}">
+              <input type="hidden" name="action" value="remove">
+              <button class="icon" type="submit" title="移除" aria-label="移除">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </form>
+          </li>
+          {{else}}
+          <li class="empty-row">无</li>
+          {{end}}
+        </ul>
+      </div>
+
+      <div class="group-section">
+        <h3>成员例外</h3>
+        <div class="exception-grid">
+          <div class="head">成员</div>
+          <div class="head">策略</div>
+          {{range .Denied}}
+          <div class="cell"><span class="member-name">{{.Name}}</span><span class="member-id">{{.ID}}</span></div>
+          <div class="cell">
+            <span class="badge err">禁止</span>
+            <form class="inline" method="post" action="/permissions/exception">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+              <input type="hidden" name="group" value="{{$group.ID}}">
+              <input type="hidden" name="rule_id" value="{{.RuleID}}">
+              <input type="hidden" name="action" value="remove">
+              <button class="icon" type="submit" title="移除" aria-label="移除">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </form>
+          </div>
+          {{end}}
+          {{range .Allowed}}
+          <div class="cell"><span class="member-name">{{.Name}}</span><span class="member-id">{{.ID}}</span></div>
+          <div class="cell">
+            <span class="badge ok">允许</span>
+            <form class="inline" method="post" action="/permissions/exception">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+              <input type="hidden" name="group" value="{{$group.ID}}">
+              <input type="hidden" name="rule_id" value="{{.RuleID}}">
+              <input type="hidden" name="action" value="remove">
+              <button class="icon" type="submit" title="移除" aria-label="移除">
+                <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+              </button>
+            </form>
+          </div>
+          {{end}}
+          {{if and (not .Denied) (not .Allowed)}}
+          <div class="cell muted">无</div>
+          <div class="cell muted">—</div>
+          {{end}}
+        </div>
+        <form method="post" action="/permissions/exception" class="add-inline">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+          <input type="hidden" name="group" value="{{$group.ID}}">
+          <input type="hidden" name="action" value="add">
+          <select name="effect">
+            <option value="deny">禁止</option>
+            <option value="allow">仅允许</option>
+          </select>
+          <select name="subject" data-combo data-free="wxid" data-placeholder="输入昵称或 wxid 筛选…">
+            <option value="">选择成员…</option>
+            {{range .Members}}<option value="{{.ID}}" data-search="{{.Search}}">{{.Name}}（{{.ID}}）</option>{{end}}
+          </select>
+          <button class="sm" type="submit">添加</button>
+        </form>
+      </div>
+    </div>
+    {{else}}
+    <div class="empty"><strong>所有群跟随全局策略</strong>需要为某个群单独设置时，在下方添加。</div>
+    {{end}}
+
+    <form method="post" action="/permissions/policy" class="add-inline" style="margin-top:16px;">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="plugin" value="{{.Permissions.PluginID}}">
+      <input type="hidden" name="enabled_mode" value="inherit">
+      <input type="hidden" name="mention_mode" value="inherit">
+      <select name="group" data-combo data-free="group" data-placeholder="输入群名或群 ID 筛选…">
+        <option value="">选择群…</option>
+        {{range .Permissions.GroupOptions}}<option value="{{.ID}}" data-search="{{.Search}}">{{.Title}}（{{.ID}}）</option>{{end}}
+      </select>
+      <button class="primary sm" type="submit">添加群例外</button>
+    </form>
+  </div>
+</div>
+
+<div class="tab-panel" data-permission-panel="groups">
+  <div class="card">
+    <div class="card-head"><h2>添加群管理员</h2></div>
+    <form method="post" action="/permissions/role" class="add-inline">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="plugin" value="{{.Permissions.PluginID}}">
+      <input type="hidden" name="action" value="add">
+      <select name="group" data-combo data-free="group" data-placeholder="输入群名或群 ID 筛选…">
+        <option value="">选择群…</option>
+        {{range .Permissions.GroupAdminOptions}}<option value="{{.ID}}" data-search="{{.Search}}">{{.Title}}（{{.ID}}）</option>{{end}}
+      </select>
+      <select name="username" data-combo data-free="wxid" data-placeholder="输入昵称或 wxid 筛选…">
+        <option value="">选择成员…</option>
+        {{range .Permissions.MemberOptions}}<option value="{{.ID}}" data-search="{{.Search}}">{{.Name}}（{{.ID}}）</option>{{end}}
+      </select>
+      <button class="primary sm" type="submit">添加</button>
+    </form>
+  </div>
+
+  {{range .Permissions.GroupAdminCards}}
+  {{$group := .}}
+  <div class="group-card">
+    <div class="group-head">
+      <div class="group-ident">
+        <strong>{{.Title}}</strong>
+        {{if ne .Title .ID}}<span class="muted mono">{{.ID}}</span>{{end}}
+      </div>
+      {{if $.Permissions.NamesReady}}
+      <form class="inline" method="post" action="/permissions/names">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+        <input type="hidden" name="group" value="{{$group.ID}}">
+        <button class="ghost sm" type="submit" title="从微信读取群名和成员昵称，低频调用">同步名称</button>
+      </form>
+      {{end}}
+    </div>
+    <ul class="member-list">
+      {{range .Admins}}
+      <li>
+        <span class="member-name">{{.Name}}</span><span class="member-id">{{.ID}}</span>
+        <form class="inline" method="post" action="/permissions/role">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="plugin" value="{{$.Permissions.PluginID}}">
+          <input type="hidden" name="group" value="{{$group.ID}}">
+          <input type="hidden" name="username" value="{{.ID}}">
+          <input type="hidden" name="action" value="remove">
+          <button class="icon" type="submit" title="移除群管理员" aria-label="移除群管理员">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </form>
+      </li>
+      {{end}}
+    </ul>
+  </div>
+  {{else}}
+  <div class="card"><div class="empty"><strong>还没有群管理员</strong>选择群和成员后添加。</div></div>
+  {{end}}
+</div>
+
+{{end}}
+</div>
+{{end}}
+
+{{define "permissions.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>权限</h1>
+    <div class="sub">插件全局策略、群例外与群管理员</div>
+  </div>
+</div>
+{{template "flash" .}}
+{{template "permissions_content" .}}
+<script src="/assets/permissions.js?v={{.Version}}" defer></script>
+{{template "foot" .}}{{end}}

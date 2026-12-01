@@ -1,0 +1,599 @@
+// Package extserver implements the host side of the RelayBot extension
+// protocol: adapters and plugins dial the host, register a manifest, and then
+// exchange JSON commands, events and results over HTTP and SSE.
+//
+// The host never dials an extension. Registration is the only entry point, so
+// extensions behind NAT use exactly the same path as local subprocesses.
+package extserver
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"time"
+
+	"relaybot/channel"
+	"relaybot/channel/protocol"
+	"relaybot/internal/channelhub"
+)
+
+const (
+	defaultHeartbeat        = 15 * time.Second
+	defaultMaxEventBytes    = 256 << 10
+	defaultMaxEventBatch    = 64
+	defaultMaxOutstanding   = 32
+	defaultMaxBlobBytes     = 64 << 20
+	defaultMaxBlobTotal     = 256 << 20
+	registerBodyLimit       = 1 << 20
+	resultBodyLimit         = 4 << 20
+	heartbeatMissMultiplier = 3
+	dedupePruneThreshold    = 4096
+)
+
+// Config controls registration, limits and blob staging. Zero values fall back
+// to the documented defaults.
+type Config struct {
+	BootstrapToken string
+	Logger         *slog.Logger
+
+	Heartbeat              time.Duration
+	MaxEventBytes          int64
+	MaxEventBatch          int
+	MaxOutstandingCommands int
+
+	MaxBlobBytes int64
+	MaxBlobTotal int64
+	BlobDir      string // empty keeps blobs in memory
+
+	// RemoteAllowlist admits non-loopback registrations. Empty means only
+	// loopback clients may register; session traffic is always token-bound.
+	RemoteAllowlist []string
+
+	// Events receives validated inbound events. It should not block for long;
+	// the HTTP handler waits for it so the extension can retry on failure.
+	Events channel.EventSink
+
+	// OnChannel is called for every channel a session declares, and again after
+	// a re-registration replaces the previous session. OnChannelRemoved is called
+	// when a session ends; it receives the Sender rather than only the id so a
+	// stale session can never remove the replacement that took over the channel.
+	// Both run outside the server lock.
+	OnChannel        func(channelhub.Sender)
+	OnChannelRemoved func(channelhub.Sender)
+}
+
+type Server struct {
+	cfg    Config
+	logger *slog.Logger
+	blobs  BlobStore
+	mux    *http.ServeMux
+
+	mu        sync.Mutex
+	sessions  map[string]*Session
+	byAdapter map[string]*Session
+	dedupe    map[string]time.Time
+
+	stop      chan struct{}
+	closeOnce sync.Once
+}
+
+func New(cfg Config) (*Server, error) {
+	if strings.TrimSpace(cfg.BootstrapToken) == "" {
+		return nil, errors.New("extserver: bootstrap token is required")
+	}
+	if cfg.Heartbeat <= 0 {
+		cfg.Heartbeat = defaultHeartbeat
+	}
+	if cfg.MaxEventBytes <= 0 {
+		cfg.MaxEventBytes = defaultMaxEventBytes
+	}
+	if cfg.MaxEventBatch <= 0 {
+		cfg.MaxEventBatch = defaultMaxEventBatch
+	}
+	if cfg.MaxOutstandingCommands <= 0 {
+		cfg.MaxOutstandingCommands = defaultMaxOutstanding
+	}
+	if cfg.MaxBlobBytes <= 0 {
+		cfg.MaxBlobBytes = defaultMaxBlobBytes
+	}
+	if cfg.MaxBlobTotal <= 0 {
+		cfg.MaxBlobTotal = defaultMaxBlobTotal
+	}
+	if _, err := parseAllowlist(cfg.RemoteAllowlist); err != nil {
+		return nil, err
+	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	server := &Server{
+		cfg:       cfg,
+		logger:    logger,
+		blobs:     NewMemoryBlobStore(cfg.MaxBlobBytes, cfg.MaxBlobTotal, 15*time.Minute),
+		sessions:  make(map[string]*Session),
+		byAdapter: make(map[string]*Session),
+		dedupe:    make(map[string]time.Time),
+		stop:      make(chan struct{}),
+	}
+	server.mux = server.routes()
+	go server.reap()
+	return server, nil
+}
+
+func (s *Server) Handler() http.Handler { return s.mux }
+
+// Close stops session reaping and closes every live session. Pending commands
+// fail with ErrUnavailable.
+func (s *Server) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.stop)
+		s.mu.Lock()
+		sessions := make([]*Session, 0, len(s.sessions))
+		for _, session := range s.sessions {
+			sessions = append(sessions, session)
+		}
+		s.sessions = make(map[string]*Session)
+		s.byAdapter = make(map[string]*Session)
+		s.mu.Unlock()
+		for _, session := range sessions {
+			session.close()
+		}
+	})
+	return nil
+}
+
+func (s *Server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/register", s.handleRegister)
+	mux.HandleFunc("GET /v1/sessions/{id}/commands", s.handleCommands)
+	mux.HandleFunc("POST /v1/sessions/{id}/results", s.handleResult)
+	mux.HandleFunc("POST /v1/sessions/{id}/events", s.handleEvents)
+	mux.HandleFunc("POST /v1/sessions/{id}/heartbeat", s.handleHeartbeat)
+	mux.HandleFunc("DELETE /v1/sessions/{id}", s.handleUnregister)
+	mux.HandleFunc("POST /v1/sessions/{id}/blobs", s.handleUploadBlob)
+	mux.HandleFunc("GET /v1/sessions/{id}/blobs/{blobId}", s.handleDownloadBlob)
+	return mux
+}
+
+// Limits is what the host advertises to a freshly registered extension.
+func (s *Server) Limits() protocol.Limits {
+	return protocol.Limits{
+		MaxEventBytes:          s.cfg.MaxEventBytes,
+		MaxEventBatch:          s.cfg.MaxEventBatch,
+		MaxOutstandingCommands: s.cfg.MaxOutstandingCommands,
+	}
+}
+
+func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Request) {
+	if !s.bootstrapAuthorized(request) {
+		writeError(writer, http.StatusUnauthorized, "invalid bootstrap token")
+		return
+	}
+	if err := s.checkRemote(request); err != nil {
+		writeError(writer, http.StatusForbidden, err.Error())
+		return
+	}
+	body, err := readLimited(request.Body, registerBodyLimit)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	var manifest protocol.Manifest
+	if err := json.Unmarshal(body, &manifest); err != nil {
+		writeError(writer, http.StatusBadRequest, "manifest is not valid JSON: "+err.Error())
+		return
+	}
+	if err := manifest.Validate(); err != nil {
+		if strings.Contains(err.Error(), "unsupported protocol") {
+			writer.Header().Set("Content-Type", "application/json")
+			writer.WriteHeader(http.StatusUpgradeRequired)
+			_ = json.NewEncoder(writer).Encode(map[string]any{
+				"error":     err.Error(),
+				"protocols": []string{protocol.Version},
+			})
+			return
+		}
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	session, replaced := s.installSession(manifest, remoteHost(request.RemoteAddr))
+	response := protocol.RegisterResponse{
+		Protocol:         protocol.Version,
+		SessionID:        session.id,
+		Token:            session.token,
+		HeartbeatSeconds: int(s.cfg.Heartbeat / time.Second),
+		Limits:           s.Limits(),
+	}
+	if replaced != nil {
+		// The old session's channels disappear before the new ones appear, so a
+		// host-side hub never sees two owners for one ChannelID.
+		replaced.close()
+	}
+	s.notifyChannels(session)
+	s.logger.Info("extension registered",
+		"session", session.id, "extension", manifest.ID, "kind", string(manifest.Kind),
+		"channels", len(session.senders), "replaced", replaced != nil)
+
+	writer.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(writer).Encode(response)
+}
+
+func (s *Server) handleCommands(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	flusher, ok := writer.(http.Flusher)
+	if !ok {
+		writeError(writer, http.StatusInternalServerError, "streaming is not supported")
+		return
+	}
+	if !session.claimStream() {
+		writeError(writer, http.StatusConflict, "a command stream is already open")
+		return
+	}
+	defer session.releaseStream()
+
+	writer.Header().Set("Content-Type", "text/event-stream")
+	writer.Header().Set("Cache-Control", "no-cache")
+	writer.Header().Set("Connection", "keep-alive")
+	writer.WriteHeader(http.StatusOK)
+	flusher.Flush()
+
+	ticker := time.NewTicker(s.cfg.Heartbeat / 2)
+	defer ticker.Stop()
+	for {
+		select {
+		case frame := <-session.commands:
+			if !writeFrame(writer, frame) {
+				return
+			}
+			flusher.Flush()
+		case <-ticker.C:
+			// SSE comments keep intermediaries from closing an idle stream.
+			if _, err := writer.Write([]byte(": heartbeat\n\n")); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-request.Context().Done():
+			return
+		case <-session.closed:
+			return
+		}
+	}
+}
+
+func (s *Server) handleResult(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	body, err := readLimited(request.Body, resultBodyLimit)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	var frame protocol.Frame
+	if err := json.Unmarshal(body, &frame); err != nil {
+		writeError(writer, http.StatusBadRequest, "result is not valid JSON: "+err.Error())
+		return
+	}
+	if frame.Type != protocol.FrameResult {
+		writeError(writer, http.StatusBadRequest, "expected a result frame")
+		return
+	}
+	if !session.deliverResult(frame) {
+		writeError(writer, http.StatusNotFound, "unknown or expired command")
+		return
+	}
+	writer.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleEvents(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	body, err := readLimited(request.Body, s.cfg.MaxEventBytes)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	var batch protocol.EventBatch
+	if err := json.Unmarshal(body, &batch); err != nil {
+		writeError(writer, http.StatusBadRequest, "event batch is not valid JSON: "+err.Error())
+		return
+	}
+	if len(batch.Events) == 0 {
+		writer.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if len(batch.Events) > s.cfg.MaxEventBatch {
+		writeError(writer, http.StatusBadRequest,
+			fmt.Sprintf("event batch exceeds %d entries", s.cfg.MaxEventBatch))
+		return
+	}
+	if s.cfg.Events == nil {
+		writeError(writer, http.StatusServiceUnavailable, "host event sink is not ready")
+		return
+	}
+
+	events := make([]channel.Event, 0, len(batch.Events))
+	keys := make([]string, 0, len(batch.Events))
+	for _, wire := range batch.Events {
+		event, err := protocol.EventFromWire(wire)
+		if err != nil {
+			writeError(writer, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := session.acceptsEvent(event); err != nil {
+			writeError(writer, http.StatusBadRequest, err.Error())
+			return
+		}
+		key := session.adapterID + "\x00" + event.ID
+		if !s.claimEvent(key) {
+			continue
+		}
+		events = append(events, event)
+		keys = append(keys, key)
+	}
+	for index, event := range events {
+		if err := s.cfg.Events.Submit(request.Context(), event); err != nil {
+			for _, key := range keys[index:] {
+				s.releaseEvent(key)
+			}
+			writeError(writer, http.StatusServiceUnavailable, "host rejected the event: "+err.Error())
+			return
+		}
+	}
+	writer.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleHeartbeat(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	session.touch()
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUnregister(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	session.close()
+	writer.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleUploadBlob(writer http.ResponseWriter, request *http.Request) {
+	if _, ok := s.sessionFromRequest(writer, request); !ok {
+		return
+	}
+	body, err := readLimited(request.Body, s.cfg.MaxBlobBytes)
+	if err != nil {
+		writeError(writer, http.StatusRequestEntityTooLarge, err.Error())
+		return
+	}
+	if len(body) == 0 {
+		writeError(writer, http.StatusBadRequest, "blob is empty")
+		return
+	}
+	blob, err := s.blobs.Put(body, request.Header.Get("Content-Type"))
+	if err != nil {
+		writeError(writer, http.StatusInsufficientStorage, err.Error())
+		return
+	}
+	writer.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(writer).Encode(map[string]any{
+		"blobId":    blob.ID,
+		"size":      blob.Size,
+		"mediaType": blob.MediaType,
+		"expiresAt": blob.ExpiresAt,
+	})
+}
+
+func (s *Server) handleDownloadBlob(writer http.ResponseWriter, request *http.Request) {
+	if _, ok := s.sessionFromRequest(writer, request); !ok {
+		return
+	}
+	blob, data, err := s.blobs.Get(request.PathValue("blobId"))
+	if err != nil {
+		writeError(writer, http.StatusNotFound, err.Error())
+		return
+	}
+	if blob.MediaType != "" {
+		writer.Header().Set("Content-Type", blob.MediaType)
+	}
+	writer.Header().Set("Content-Length", fmt.Sprint(len(data)))
+	_, _ = writer.Write(data)
+}
+
+// sessionFromRequest authenticates the bearer token and confirms the session id
+// in the path belongs to it.
+func (s *Server) sessionFromRequest(writer http.ResponseWriter, request *http.Request) (*Session, bool) {
+	id := request.PathValue("id")
+	token, ok := bearerToken(request)
+	if !ok {
+		writeError(writer, http.StatusUnauthorized, "missing session token")
+		return nil, false
+	}
+	s.mu.Lock()
+	session := s.sessions[id]
+	s.mu.Unlock()
+	if session == nil || !session.tokenMatches(token) {
+		writeError(writer, http.StatusUnauthorized, "invalid session")
+		return nil, false
+	}
+	return session, true
+}
+
+func (s *Server) bootstrapAuthorized(request *http.Request) bool {
+	token, ok := bearerToken(request)
+	if !ok {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.BootstrapToken)) == 1
+}
+
+func bearerToken(request *http.Request) (string, bool) {
+	value := strings.TrimSpace(request.Header.Get("Authorization"))
+	const prefix = "Bearer "
+	if !strings.HasPrefix(value, prefix) {
+		return "", false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(value, prefix))
+	return token, token != ""
+}
+
+func (s *Server) checkRemote(request *http.Request) error {
+	host := remoteHost(request.RemoteAddr)
+	address, err := netip.ParseAddr(host)
+	if err != nil {
+		return errors.New("extension registration has no usable remote address")
+	}
+	if address.IsLoopback() {
+		return nil
+	}
+	allowlist, err := parseAllowlist(s.cfg.RemoteAllowlist)
+	if err != nil {
+		return err
+	}
+	for _, prefix := range allowlist {
+		if prefix.Contains(address) {
+			return nil
+		}
+	}
+	return fmt.Errorf("remote registration from %s is not allowed", host)
+}
+
+func parseAllowlist(values []string) ([]netip.Prefix, error) {
+	result := make([]netip.Prefix, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return nil, fmt.Errorf("extserver: invalid remote allowlist entry %q: %w", value, err)
+		}
+		result = append(result, prefix)
+	}
+	return result, nil
+}
+
+func remoteHost(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return address
+	}
+	return host
+}
+
+func writeFrame(writer http.ResponseWriter, frame protocol.Frame) bool {
+	data, err := json.Marshal(frame)
+	if err != nil {
+		return false
+	}
+	if _, err := fmt.Fprintf(writer, "data: %s\n\n", data); err != nil {
+		return false
+	}
+	return true
+}
+
+func writeError(writer http.ResponseWriter, status int, message string) {
+	writer.Header().Set("Content-Type", "application/json")
+	writer.WriteHeader(status)
+	_ = json.NewEncoder(writer).Encode(map[string]string{"error": message})
+}
+
+func readLimited(body io.ReadCloser, limit int64) ([]byte, error) {
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read request body: %w", err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("request body exceeds %d bytes", limit)
+	}
+	return data, nil
+}
+
+func randomID(prefix string, size int) string {
+	buffer := make([]byte, size)
+	if _, err := rand.Read(buffer); err != nil {
+		panic("extserver: crypto/rand failed: " + err.Error())
+	}
+	return prefix + hex.EncodeToString(buffer)
+}
+
+func (s *Server) notifyChannels(session *Session) {
+	if s.cfg.OnChannel == nil {
+		return
+	}
+	for _, sender := range session.senderList() {
+		s.cfg.OnChannel(sender)
+	}
+}
+
+func (s *Server) reap() {
+	ticker := time.NewTicker(s.cfg.Heartbeat)
+	defer ticker.Stop()
+	deadline := heartbeatMissMultiplier * s.cfg.Heartbeat
+	for {
+		select {
+		case <-s.stop:
+			return
+		case now := <-ticker.C:
+			s.mu.Lock()
+			var expired []*Session
+			for _, session := range s.sessions {
+				if now.Sub(session.lastSeen()) > deadline {
+					expired = append(expired, session)
+				}
+			}
+			s.mu.Unlock()
+			for _, session := range expired {
+				s.logger.Warn("extension session timed out", "session", session.id, "extension", session.adapterID)
+				session.close()
+			}
+		}
+	}
+}
+
+func (s *Server) claimEvent(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.dedupe[key]; exists {
+		return false
+	}
+	if len(s.dedupe) >= dedupePruneThreshold {
+		cutoff := time.Now().Add(-time.Hour)
+		for existing, seenAt := range s.dedupe {
+			if seenAt.Before(cutoff) {
+				delete(s.dedupe, existing)
+			}
+		}
+	}
+	s.dedupe[key] = time.Now()
+	return true
+}
+
+func (s *Server) releaseEvent(key string) {
+	s.mu.Lock()
+	delete(s.dedupe, key)
+	s.mu.Unlock()
+}

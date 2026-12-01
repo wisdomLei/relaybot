@@ -1,0 +1,23 @@
+{
+  "id": "archive",
+  "name": "史官插件",
+  "version": "1.2.4",
+  "description": "按群聊归档带标签的图片，并渲染历史长图",
+  "author": "relaybot",
+  "executable": "archive.exe",
+  "capabilities": ["relaybot.keyword.invoke.v1", "relaybot.plugin.admin.v1"],
+  "console": {"mode": "html", "title": "史官工作台"},
+  "keywords": [
+    {"keyword": "史官"}
+  ],
+  "tool_groups": [
+    {
+      "id": "archive-manage",
+      "title": "史官归档",
+      "description": "按标签归档群里的图片，查看和审批待入库记录",
+      "when": "需要存档群图片、查看待审批归档或批准/拒绝归档时",
+      "keywords": ["史官", "归档", "存档", "sg", "图片", "审批"],
+      "commands": [["sg", "add"], ["sg", "list"], ["sg", "y"], ["sg", "n"]]
+    }
+  ]
+}

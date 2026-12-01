@@ -1,0 +1,71 @@
+{{define "dev.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>开发桥</h1>
+    <div class="sub">让插件在开发机上运行，通过 SSH 本地转发连到本机宿主</div>
+  </div>
+  {{if .DevEnabled}}<span class="badge ok"><span class="dot"></span>已启用</span>{{else}}<span class="badge muted">未启用</span>{{end}}
+</div>
+{{template "flash" .}}
+
+<div class="card">
+  <div class="card-head"><h2>状态</h2></div>
+  {{if .DevEnabled}}
+    <p>开发桥已启用，监听 <strong class="mono">{{.DevAddr}}</strong>。它只接受回环连接，必须通过 SSH 本地转发访问。</p>
+    <p class="muted">白名单：{{if .DevAllowlist}}{{.DevAllowlist}}{{else}}未设置（允许任意合法插件 ID）{{end}}</p>
+  {{else}}
+    <p>开发桥未启用。设置 <code>RELAYBOT_DEV_BRIDGE=127.0.0.1:18081</code> 并重启 relaybot 后生效。</p>
+  {{end}}
+</div>
+
+{{if .DevEnabled}}
+<div class="card">
+  <div class="card-head"><h2>连接 token</h2><span class="badge warn">秘密</span></div>
+  <p class="muted">任何拿到这个 token 的人都能注册开发插件。只把它放在开发机，不要粘贴到聊天或日志。</p>
+  <pre>{{.DevToken}}</pre>
+  <p class="muted">token 文件：<code>data/secrets/dev-bridge.token</code>。删除该文件并重启宿主即可轮换。</p>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>开发机步骤</h2></div>
+  <ol class="muted" style="margin:0 0 10px;padding-left:22px;">
+    <li>建立 SSH 本地转发：</li>
+  </ol>
+  <pre>ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 18081:127.0.0.1:18081 relaybot@203.0.113.10</pre>
+  <ol class="muted" start="2" style="margin:10px 0;padding-left:22px;">
+    <li>在开发机构建并运行 devhost：</li>
+  </ol>
+  <pre>go build -o .\dist-dev\echo\echo.exe .\plugins\echo
+Copy-Item .\plugins\echo\plugin.json .\dist-dev\echo\
+go build -o .\bin\relaybot-devhost.exe .\cmd\relaybot-devhost
+.\bin\relaybot-devhost.exe -server http://127.0.0.1:18081 -token-file .\dev-bridge.token -dir .\dist-dev\echo</pre>
+  <p class="muted">服务器上同 ID 的本地插件必须先在“插件”页停用，否则注册会被拒绝。</p>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>活跃会话</h2><span class="muted">{{len .DevSessions}} 个</span></div>
+  {{if .DevSessions}}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>插件</th><th>版本</th><th>开发机</th><th>连接时间</th><th>最后活动</th><th>能力</th><th>命令</th></tr></thead>
+      <tbody>
+      {{range .DevSessions}}
+      <tr>
+        <td>{{.Name}} <span class="muted mono">{{.PluginID}}</span></td>
+        <td class="mono">{{.Version}}</td>
+        <td>{{.HostLabel}}</td>
+        <td class="muted mono">{{timefmt .AttachedAt}}</td>
+        <td class="muted mono">{{timefmt .LastActivity}}</td>
+        <td class="mono">{{.Capabilities}}</td>
+        <td class="mono">{{.Commands}}</td>
+      </tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+  <div class="empty"><strong>当前没有已连接的开发插件</strong>按上方步骤启动 devhost 后，会话会出现在这里。</div>
+  {{end}}
+</div>
+{{end}}
+{{template "foot" .}}{{end}}

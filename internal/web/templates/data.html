@@ -1,0 +1,60 @@
+{{define "data.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>数据</h1>
+    <div class="sub">只读 SQL 查询 · 浏览表结构、模糊补全表名与字段</div>
+  </div>
+</div>
+{{template "flash" .}}
+
+<div class="data-layout">
+  <aside class="card schema-panel">
+    <div class="card-head"><h2>表结构</h2><span class="muted">{{len .DataSchema}}</span></div>
+    <input class="schema-search" type="search" placeholder="筛选表或字段…" data-schema-filter>
+    <div data-schema-list>
+      {{range .DataSchema}}
+      <details class="schema-table" data-table="{{.Name}}">
+        <summary>
+          <span class="tname">{{.Name}}</span>
+          <span class="tkind">{{if eq .Kind "view"}}view{{else}}table{{end}}</span>
+        </summary>
+        <div class="schema-cols">
+          {{range .Columns}}
+          <div class="schema-col" data-column="{{.Name}}" data-search="{{.Name}} {{.Type}}">
+            <span class="cname">{{.Name}}</span>
+            <span class="ctype">{{.Type}}</span>
+            {{if .PK}}<span class="cpk">PK</span>{{end}}
+          </div>
+          {{end}}
+        </div>
+      </details>
+      {{else}}
+      <div class="empty">没有可读取的表。</div>
+      {{end}}
+    </div>
+  </aside>
+
+  <section>
+    <div class="card">
+      <div class="sql-box" data-sql-box>
+        <textarea name="sql" data-sql spellcheck="false" placeholder="SELECT * FROM messages ORDER BY id DESC LIMIT 50">{{if .DataSQL}}{{.DataSQL}}{{else}}SELECT * FROM messages ORDER BY id DESC LIMIT 50{{end}}</textarea>
+        <div class="suggest" data-suggest hidden></div>
+      </div>
+      <div class="sql-toolbar">
+        <button class="primary" type="button" data-sql-run>执行</button>
+        <span class="sql-hint">Ctrl + Enter 执行 · 只读连接 · 最多返回 500 行</span>
+      </div>
+    </div>
+
+    <div class="card" data-result-card>
+      <div class="result-meta" data-result-meta>等待执行</div>
+      <div class="table-wrap result-wrap" data-result-wrap style="display:none;">
+        <table class="result-table" data-result-table></table>
+      </div>
+      <div class="empty" data-result-empty><strong>还没有查询结果</strong>在左侧点选表名或字段，然后执行 SQL。</div>
+    </div>
+  </section>
+</div>
+<input type="hidden" name="csrf" value="{{.CSRF}}" data-csrf>
+<script src="/assets/data.js?v={{.Version}}" defer></script>
+{{template "foot" .}}{{end}}

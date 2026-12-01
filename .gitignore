@@ -1,0 +1,52 @@
+# 构建产物
+dist/
+dist-dev/
+artifacts/
+bin/
+.relaybot-dev/
+
+# 运行时数据：配置含真实凭据、SQLite、日志，一律不入库
+data/
+.devhost/
+logs/
+todo.md
+
+# 密钥与令牌
+dev-bridge.token
+*.token
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# 临时与本地发布缓存
+.atlas/
+.tmp-*
+$null
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.zip
+*.exe
+
+# 本机部署/构建脚本与 Atlas 发布描述，仅在本机维护，不入库
+scripts/
+
+# 测试与编辑器生成的文件
+coverage.out
+*.cover
+*.prof
+*.test
+*.tmp
+*.bak
+*.orig
+*.swp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# 第三方源码按 replace 引用，必须入库
+!third_party/**

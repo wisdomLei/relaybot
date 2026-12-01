@@ -1,0 +1,68 @@
+{{define "dashboard.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>总览</h1>
+    <div class="sub">渠道状态、消息流量与插件运行状态</div>
+  </div>
+</div>
+{{template "flash" .}}
+
+<div class="stat-grid">
+  <div class="stat">
+    <div class="label">在线渠道</div>
+    <div class="value">{{.ChannelsOnline}} / {{len .Channels}}</div>
+    <div class="note">状态由适配器上报</div>
+  </div>
+  <div class="stat">
+    <div class="label">消息总数</div>
+    <div class="value">{{.Stats.TotalMessages}}</div>
+    <div class="note">入站 {{.Stats.Inbound}} · 出站 {{.Stats.Outbound}} · 忽略 {{.Stats.Ignored}}</div>
+  </div>
+  <div class="stat">
+    <div class="label">会话 / 联系人</div>
+    <div class="value">{{.Stats.Conversations}} / {{.Stats.Contacts}}</div>
+    <div class="note">插件调用 {{.Stats.PluginCalls}} 次</div>
+  </div>
+  <div class="stat">
+    <div class="label">插件</div>
+    <div class="value">{{.PluginCount}}</div>
+    <div class="note">个已注册</div>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-head"><h2>渠道状态</h2></div>
+    {{if .Channels}}
+    <table>
+      <tr><th>渠道</th><th>账号</th><th>状态</th><th>说明</th><th>自</th></tr>
+      {{range .Channels}}
+      <tr>
+        <td class="mono">{{.ID}}</td>
+        <td>{{if .Account}}{{.Account}}{{else}}—{{end}}</td>
+        <td><span class="badge {{if eq .State "online"}}ok{{else}}warn{{end}}"><span class="dot"></span>{{.StateLabel}}</span></td>
+        <td class="muted">{{if .Reason}}{{.Reason}}{{else}}—{{end}}</td>
+        <td class="muted mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</td>
+      </tr>
+      {{end}}
+    </table>
+    {{else}}
+    <p class="muted">尚无渠道上报状态。适配器启动后会通过 <span class="mono">account.status</span> 事件上报。</p>
+    {{end}}
+    {{if .AdapterPages}}
+    <p class="muted">适配器管理：{{range .AdapterPages}}<a class="btn sm" href="{{.Path}}">{{.Title}}</a> {{end}}</p>
+    {{end}}
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>运行环境</h2></div>
+    <table>
+      <tr><th class="narrow">项目</th><th>值</th></tr>
+      <tr><td class="narrow">监听</td><td class="mono">仅回环地址</td></tr>
+      <tr><td class="narrow">宿主版本</td><td class="mono">v{{.Version}}</td></tr>
+      <tr><td class="narrow">插件</td><td>{{.PluginCount}} 个已注册</td></tr>
+      <tr><td class="narrow">状态接口</td><td class="mono">/api/status</td></tr>
+    </table>
+  </div>
+</div>
+{{template "foot" .}}{{end}}

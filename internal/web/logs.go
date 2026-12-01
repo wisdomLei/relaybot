@@ -1,0 +1,247 @@
+package web
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"relaybot/internal/store"
+)
+
+const (
+	logTailBytes    = 512 << 10
+	logTailMaxLines = 500
+	logLineMaxBytes = 8 << 10
+)
+
+// logLine is one rendered runtime log entry. Unknown JSON attributes are kept
+// in Fields so plugin output stays diagnosable without widening the struct.
+type logLine struct {
+	Time      string            `json:"time"`
+	Level     string            `json:"level"`
+	Message   string            `json:"message"`
+	Component string            `json:"component"`
+	Fields    map[string]string `json:"fields,omitempty"`
+}
+
+// logTailPayload is one page of the terminal-style log viewer. NextBefore is a
+// byte offset: pass it as "before" to fetch the page above these lines.
+type logTailPayload struct {
+	Lines      []logLine `json:"lines"`
+	NextBefore int64     `json:"next_before"`
+	HasMore    bool      `json:"has_more"`
+}
+
+func (s *Server) handleLogsTail(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
+	_ = session
+	lines := 200
+	if value, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("lines"))); err == nil && value > 0 {
+		lines = value
+	}
+	if lines > logTailMaxLines {
+		lines = logTailMaxLines
+	}
+	before := int64(0)
+	if value, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("before")), 10, 64); err == nil && value > 0 {
+		before = value
+	}
+	entries, nextBefore, hasMore, err := readLogPage(filepath.Join(s.cfg.LogDir, "relaybot.log"), before, lines)
+	if entries == nil {
+		entries = []logLine{}
+	}
+	payload := logTailPayload{Lines: entries, NextBefore: nextBefore, HasMore: hasMore}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logger.Warn("read log tail", "error", err)
+	}
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+// readLogTail returns at most maxLines of the newest entries. It reads the last
+// 512 KiB at a time, drops a partially-read first line, and caps each line so a
+// single huge plugin stderr write cannot fill the browser.
+func readLogTail(path string, maxLines int) ([]logLine, bool, error) {
+	entries, _, _, err := readLogPage(path, 0, maxLines)
+	if err != nil {
+		return nil, false, err
+	}
+	info, statErr := os.Stat(path)
+	return entries, statErr == nil && info.Size() > logTailBytes, nil
+}
+
+// readLogPage walks backwards from before (0 means end of file) until it has
+// maxLines entries, so a page can span more than one 512 KiB window. It returns
+// the byte offset of the oldest entry in the page; that offset is the cursor for
+// the next, older page. hasMore is false once the beginning of the file is
+// reached.
+func readLogPage(path string, before int64, maxLines int) ([]logLine, int64, bool, error) {
+	if maxLines <= 0 || maxLines > logTailMaxLines {
+		maxLines = logTailMaxLines
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size := info.Size()
+	cursor := before
+	if cursor <= 0 || cursor > size {
+		cursor = size
+	}
+	result := make([]logLine, 0, maxLines)
+	for len(result) < maxLines {
+		entries, nextBefore, hasMore, err := readLogWindow(file, cursor, maxLines-len(result))
+		if err != nil {
+			return result, nextBefore, hasMore, err
+		}
+		result = append(entries, result...)
+		if !hasMore || nextBefore <= 0 || nextBefore >= cursor {
+			return result, nextBefore, false, nil
+		}
+		cursor = nextBefore
+	}
+	return result, cursor, cursor > 0, nil
+}
+
+// readLogWindow reads one 512 KiB window ending at end (exclusive) and keeps its
+// newest maxLines complete lines. nextBefore points at the first kept line.
+func readLogWindow(file *os.File, end int64, maxLines int) ([]logLine, int64, bool, error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, 0, false, err
+	}
+	size := info.Size()
+	if end <= 0 || end > size {
+		end = size
+	}
+	start := end - logTailBytes
+	if start < 0 {
+		start = 0
+	}
+	if _, err := file.Seek(start, io.SeekStart); err != nil {
+		return nil, 0, false, err
+	}
+	reader := bufio.NewReaderSize(io.LimitReader(file, end-start), 64<<10)
+	pos := start
+	if start > 0 {
+		// Drop the first, possibly partial line.
+		raw, readErr := reader.ReadString('\n')
+		pos += int64(len(raw))
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				return nil, 0, false, nil
+			}
+			return nil, start, true, readErr
+		}
+	}
+	type positionedLine struct {
+		line  logLine
+		start int64
+	}
+	entries := make([]positionedLine, 0, maxLines)
+	for {
+		lineStart := pos
+		raw, readErr := reader.ReadString('\n')
+		pos += int64(len(raw))
+		text := strings.TrimRight(raw, "\r\n")
+		if text != "" {
+			if len(text) > logLineMaxBytes {
+				text = clipUTF8(text, logLineMaxBytes)
+			}
+			entries = append(entries, positionedLine{line: parseLogLine(text), start: lineStart})
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, lineStart, true, readErr
+		}
+	}
+	if len(entries) > maxLines {
+		entries = entries[len(entries)-maxLines:]
+	}
+	if len(entries) == 0 {
+		if start > 0 {
+			// No complete line in this window; jump to the previous one.
+			return []logLine{}, start, true, nil
+		}
+		return []logLine{}, 0, false, nil
+	}
+	lines := make([]logLine, len(entries))
+	for index := range entries {
+		lines[index] = entries[index].line
+	}
+	nextBefore := entries[0].start
+	return lines, nextBefore, nextBefore > 0, nil
+}
+
+func parseLogLine(line string) logLine {
+	var attributes map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &attributes); err != nil {
+		return logLine{Level: "raw", Message: line}
+	}
+	entry := logLine{Fields: make(map[string]string)}
+	for key, raw := range attributes {
+		value := rawLogValue(raw)
+		switch strings.ToLower(key) {
+		case "time":
+			entry.Time = value
+		case "level":
+			entry.Level = strings.ToUpper(value)
+		case "msg", "message":
+			entry.Message = value
+		case "component":
+			entry.Component = value
+		default:
+			if value != "" {
+				entry.Fields[key] = value
+			}
+		}
+	}
+	if entry.Level == "" {
+		entry.Level = "INFO"
+	}
+	if entry.Message == "" && entry.Fields["error"] != "" {
+		entry.Message = entry.Fields["error"]
+	}
+	if len(entry.Fields) == 0 {
+		entry.Fields = nil
+	}
+	return entry
+}
+
+// clipUTF8 cuts a byte-limited prefix without leaving half a rune.
+func clipUTF8(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut] + "…"
+}
+
+func rawLogValue(raw json.RawMessage) string {
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return text
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if len(trimmed) > 1000 {
+		return trimmed[:1000] + "…"
+	}
+	return trimmed
+}

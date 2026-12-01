@@ -1,0 +1,413 @@
+// Package channel defines the platform-independent boundary between RelayBot's
+// message engine and an IM adapter. Platform credentials and native message
+// identifiers stay inside the adapter.
+package channel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+)
+
+// Go: ChannelID 是“defined type”，不是 `type ChannelID = string` 别名。
+// 编译器因此不会把普通 string 直接当作 ChannelID 传入，跨渠道混用会在
+// 编译期暴露；同时它仍然是可比较的字符串，能直接做 map 的键。
+type ChannelID string
+
+type ChatType string
+
+const (
+	ChatPrivate ChatType = "private"
+	ChatGroup   ChatType = "group"
+)
+
+// Go: 这些是哨兵错误（sentinel errors）。调用方用 errors.Is(err, ErrX)
+// 判断类别，而不是比较错误字符串；适配器可以用 fmt.Errorf("...: %w", ErrX)
+// 包一层，既补充上下文又保留可判断的类别。
+var (
+	ErrUnsupported    = errors.New("channel capability is unsupported")
+	ErrPermission     = errors.New("channel permission denied")
+	ErrNotFound       = errors.New("channel resource not found")
+	ErrExpired        = errors.New("channel resource expired")
+	ErrRateLimited    = errors.New("channel rate limited")
+	ErrUnavailable    = errors.New("channel unavailable")
+	ErrOutcomeUnknown = errors.New("channel send outcome unknown")
+)
+
+type Account struct {
+	ID     string
+	Name   string
+	Online bool
+}
+
+// AccountState is the adapter-reported lifecycle state. Login, logout and QR
+// flows stay inside the adapter; the host only consumes the state.
+type AccountState string
+
+const (
+	AccountOnline    AccountState = "online"
+	AccountOffline   AccountState = "offline"
+	AccountLoggedOut AccountState = "logged_out"
+	AccountExpired   AccountState = "expired"
+)
+
+type AccountStatus struct {
+	Account Account
+	State   AccountState
+	Reason  string
+	Since   time.Time
+}
+
+type Actor struct {
+	ChannelID ChannelID
+	ID        string
+	Name      string
+}
+
+type Conversation struct {
+	ChannelID ChannelID
+	ID        string
+	ChatType  ChatType
+	Name      string
+}
+
+type MessageRef struct {
+	ChannelID ChannelID
+	ID        string
+	// RestoreData is adapter-owned data needed to operate on this message
+	// later. It is never surfaced to plugins or AI context.
+	RestoreData json.RawMessage
+}
+
+type SegmentType string
+
+const (
+	SegmentText  SegmentType = "text"
+	SegmentImage SegmentType = "image"
+	SegmentFile  SegmentType = "file"
+	SegmentVoice SegmentType = "voice"
+	SegmentVideo SegmentType = "video"
+)
+
+// MediaSource says where a media segment actually comes from. Exactly one of
+// URL and BlobID is set.
+type MediaSource string
+
+const (
+	MediaSourceURL  MediaSource = "url"
+	MediaSourceBlob MediaSource = "blob"
+)
+
+// Media describes one binary attachment. State is explicit instead of assuming
+// a public URL: some platforms accept a URL, others need the raw bytes, and the
+// host proxies the latter through short-lived blobs.
+type Media struct {
+	Source    MediaSource
+	URL       string
+	BlobID    string
+	Name      string
+	MIME      string
+	Size      int64
+	Duration  int
+	Format    string
+	Width     int
+	Height    int
+	Thumbnail *Media
+}
+
+// ThumbnailURL returns a public thumbnail address when one is available.
+func (m Media) ThumbnailURL() string {
+	if m.Thumbnail == nil || m.Thumbnail.Source == MediaSourceBlob {
+		return ""
+	}
+	return m.Thumbnail.URL
+}
+
+// Passthrough carries platform-specific content the host must not interpret.
+// Format is adapter-namespaced, for example "wechat.appmsg".
+type Passthrough struct {
+	Format string
+	Data   json.RawMessage
+}
+
+// Segment is one ordered piece of a message. Text and media share the same
+// list, so mixed content needs no special type.
+type Segment struct {
+	Type  SegmentType
+	Text  string
+	Media *Media
+}
+
+// TextSegments is the common constructor for a plain text message.
+func TextSegments(text string) []Segment {
+	return []Segment{{Type: SegmentText, Text: text}}
+}
+
+type Event struct {
+	ID           string
+	ChannelID    ChannelID
+	Type         EventType
+	OccurredAt   time.Time
+	Sequence     string
+	Conversation Conversation
+	Sender       Actor
+	Message      *Message
+	Account      *AccountStatus
+	Raw          json.RawMessage
+}
+
+type Message struct {
+	Ref          MessageRef
+	Segments     []Segment
+	Mentions     []Actor
+	MentionedBot bool
+	QuotedBot    bool
+	ReplyTo      *MessageRef
+	Passthrough  *Passthrough
+	// Native is transitional adapter metadata needed by the existing WeChat
+	// media pipeline. Generic business code must not interpret it; it is
+	// removed once media resolution moves into the adapter.
+	Native *NativeMessage
+}
+
+// NativeMessage is deliberately limited to fields the current engine still
+// consumes. It is removed once media and quote handling move into the adapter.
+type NativeMessage struct {
+	Key           string
+	ID            string
+	NewID         string
+	Type          string
+	Raw           string
+	ReceiverID    string
+	ReceiverName  string
+	QuoteSenderID string
+	QuoteText     string
+	RoomName      string
+}
+
+// PlainText joins every text segment. Rich replies persist this as the message
+// body; adapters and plugins should use Segments when they need structure.
+func (m Message) PlainText() string {
+	var parts []string
+	for _, segment := range m.Segments {
+		if segment.Type == SegmentText && strings.TrimSpace(segment.Text) != "" {
+			parts = append(parts, segment.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// Go: 接口定义在使用方（engine）需要的形状上，而不是在实现方。channel 包只
+// 描述“推送事件”和“接收事件”这两个能力，适配器与 engine 各自实现一侧，
+// 包之间因此不需要互相 import 具体类型。
+//
+// EventSource.Run 的 ctx 是取消信号：ctx.Done() 关闭时实现必须返回；
+// EventSink.Submit 返回 error，让事件源能决定是否重连而不是静默丢事件。
+type EventSink interface {
+	Submit(context.Context, Event) error
+}
+
+type EventSource interface {
+	Run(context.Context, EventSink) error
+}
+
+type EventType string
+
+const (
+	EventMessageCreated  EventType = "message.created"
+	EventMessageRecalled EventType = "message.recalled"
+	EventAccountStatus   EventType = "account.status"
+	EventUnknown         EventType = "unknown"
+)
+
+type RecallRequest struct {
+	Target  Conversation
+	Message MessageRef
+	Reason  string
+}
+
+type Outbound struct {
+	Target      Conversation
+	Segments    []Segment
+	Mentions    []string
+	ReplyTo     *MessageRef
+	Passthrough *Passthrough
+	// IdempotencyKey lets the adapter de-duplicate a retried command.
+	IdempotencyKey string
+	// RestoreData is a short-lived adapter-owned quote reference. It must not
+	// cross the Hub or be persisted in generic business data.
+	RestoreData json.RawMessage
+}
+
+// TextOutbound builds the common single-text outbound request.
+func TextOutbound(target Conversation, text string) Outbound {
+	return Outbound{Target: target, Segments: TextSegments(text)}
+}
+
+type Outcome string
+
+const (
+	OutcomeSucceeded Outcome = "succeeded"
+	OutcomeFailed    Outcome = "failed"
+	OutcomeUnknown   Outcome = "unknown"
+)
+
+// Receipt reports every platform message the adapter created. A mixed reply
+// may become several platform messages; the first one is the primary target
+// for quotes and replies.
+type Receipt struct {
+	Messages []MessageRef
+	SentAt   time.Time
+	Outcome  Outcome
+	// RestoreData is opaque adapter-owned data for later message operations. It
+	// is not exposed to plugins or included in AI context.
+	RestoreData json.RawMessage
+}
+
+// Primary returns the first platform message, if the adapter reported one.
+func (r Receipt) Primary() (MessageRef, bool) {
+	if len(r.Messages) == 0 {
+		return MessageRef{}, false
+	}
+	return r.Messages[0], true
+}
+
+type Support string
+
+const (
+	Supported   Support = "supported"
+	Conditional Support = "conditional"
+	Unsupported Support = "unsupported"
+)
+
+// Constraints makes "conditional" executable instead of prose. A capability
+// without constraints is unconditional; a conditional one must carry at least
+// one limit.
+type Constraints struct {
+	MaxBytes          int64
+	MaxDuration       int
+	MaxSegments       int
+	MaxTargets        int
+	ChatTypes         []ChatType
+	MediaSources      []MediaSource
+	Formats           []string
+	RequiresPublicURL bool
+	// RequiresPlatformRole is declarative: it tells the operator which platform
+	// role the bot needs ("owner", "admin", "owner_or_admin"). The host cannot
+	// verify it; the platform still rejects the operation at execution time.
+	RequiresPlatformRole string
+}
+
+type Capability struct {
+	Support     Support
+	Reason      string
+	Constraints *Constraints
+}
+
+// Capabilities are grouped by direction. Mixed content is expressed as ordered
+// segments and needs no separate capability: the adapter decides whether to
+// render one platform message or split it.
+type Capabilities struct {
+	Send    SendCapabilities
+	Receive ReceiveCapabilities
+	Session SessionCapabilities
+	Manage  ManageCapabilities
+}
+
+type SendCapabilities struct {
+	Text        Capability
+	Mention     Capability
+	Reply       Capability
+	Image       Capability
+	File        Capability
+	Voice       Capability
+	Video       Capability
+	PassThrough Capability
+}
+
+type ReceiveCapabilities struct {
+	Text    Capability
+	Image   Capability
+	File    Capability
+	Voice   Capability
+	Video   Capability
+	Quote   Capability
+	Mention Capability
+}
+
+type SessionCapabilities struct {
+	RecallOwn Capability
+}
+
+// ManageCapabilities covers group moderation. Platforms differ sharply here:
+// WeChat has invite/remove/announce but no mute at all, while QQ-style
+// platforms support mute. Every operation is its own capability so an adapter
+// declares exactly what it can do instead of a vague "group management yes/no".
+type ManageCapabilities struct {
+	Invite      Capability
+	Remove      Capability
+	Mute        Capability
+	Unmute      Capability
+	MuteAll     Capability
+	UnmuteAll   Capability
+	Announce    Capability
+	SetAdmin    Capability
+	RemoveAdmin Capability
+	Rename      Capability
+	Leave       Capability
+	ListMembers Capability
+}
+
+// ManageAction is one group moderation operation. The values are stable wire
+// names; adapters and plugins must not depend on Go identifiers.
+type ManageAction string
+
+const (
+	ManageInvite      ManageAction = "invite"
+	ManageRemove      ManageAction = "remove"
+	ManageMute        ManageAction = "mute"
+	ManageUnmute      ManageAction = "unmute"
+	ManageMuteAll     ManageAction = "mute_all"
+	ManageUnmuteAll   ManageAction = "unmute_all"
+	ManageAnnounce    ManageAction = "announce"
+	ManageSetAdmin    ManageAction = "set_admin"
+	ManageRemoveAdmin ManageAction = "remove_admin"
+	ManageRename      ManageAction = "rename"
+	ManageLeave       ManageAction = "leave"
+	ManageListMembers ManageAction = "list_members"
+)
+
+// ManageRequest is one platform group operation. The host never interprets
+// Members (they are platform IDs); it only validates counts and required
+// fields against the declared capability.
+type ManageRequest struct {
+	Target   Conversation
+	Action   ManageAction
+	Members  []string
+	Text     string
+	Duration int
+	Reason   string
+}
+
+// GroupMember is one platform group member. DisplayName is the in-group alias
+// and may be empty.
+type GroupMember struct {
+	ID          string
+	Name        string
+	DisplayName string
+}
+
+// ManageResult reports what the platform accepted. Affected lists the member
+// IDs the operation applied to; Members is filled by list_members.
+type ManageResult struct {
+	Affected []string
+	Members  []GroupMember
+}
+
+// Manager is optional, like the recall half of Sender: a channel that can only
+// send and receive does not implement it.
+type Manager interface {
+	Manage(context.Context, ManageRequest) (ManageResult, error)
+}

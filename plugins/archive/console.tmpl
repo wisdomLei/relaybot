@@ -1,0 +1,396 @@
+<style>
+:root {
+  --pui-bg: #f6f7f9; --pui-card: #fff; --pui-text: #1c1e21; --pui-muted: #667085;
+  --pui-line: #e4e7ec; --pui-accent: #2563eb; --pui-danger: #dc2626; --pui-ok: #15803d;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --pui-bg: #111318; --pui-card: #1a1d24; --pui-text: #e6e8ec; --pui-muted: #98a2b3;
+    --pui-line: #2a2f3a; --pui-accent: #6ea8fe; --pui-danger: #f87171; --pui-ok: #4ade80;
+  }
+}
+html, body { margin: 0; padding: 0; }
+body { background: var(--pui-bg); color: var(--pui-text); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+.pui-wrap { max-width: 1160px; margin: 0 auto; padding: 18px 20px 96px; }
+.pui-head { display: flex; gap: 16px; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; margin-bottom: 14px; }
+.pui-head h1 { font-size: 20px; margin: 0 0 2px; }
+.pui-summary { margin: 0; color: var(--pui-muted); font-size: 13px; }
+.pui-summary a { color: var(--pui-accent); text-decoration: none; }
+.pui-seg { display: inline-flex; border: 1px solid var(--pui-line); border-radius: 999px; overflow: hidden; background: var(--pui-card); }
+.pui-seg a { padding: 6px 14px; color: var(--pui-muted); text-decoration: none; font-size: 13px; border-right: 1px solid var(--pui-line); }
+.pui-seg a:last-child { border-right: 0; }
+.pui-seg a.on { background: var(--pui-accent); color: #fff; }
+.pui-toolbar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 0 14px; border-bottom: 1px solid var(--pui-line); margin-bottom: 16px; }
+.pui-toolbar label { display: inline-flex; gap: 6px; align-items: center; color: var(--pui-muted); font-size: 13px; }
+.pui-toolbar select { font: inherit; padding: 6px 8px; border: 1px solid var(--pui-line); border-radius: 8px; background: var(--pui-card); color: var(--pui-text); max-width: 260px; }
+.pui-reset { color: var(--pui-muted); text-decoration: none; font-size: 13px; }
+.pui-reset:hover { color: var(--pui-accent); }
+.pui-count { margin-left: auto; color: var(--pui-muted); font-size: 13px; }
+.pui-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); }
+.pui-card { position: relative; background: var(--pui-card); border: 1px solid var(--pui-line); border-radius: 12px; overflow: hidden; cursor: pointer; display: flex; flex-direction: column; }
+.pui-card:hover { border-color: var(--pui-accent); }
+.pui-card:focus-visible { outline: 2px solid var(--pui-accent); outline-offset: 2px; }
+.pui-check { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(0,0,0,.45); border-radius: 6px; padding: 3px 5px; line-height: 1; }
+.pui-check input { margin: 0; accent-color: var(--pui-accent); }
+.pui-dot { position: absolute; top: 10px; right: 10px; z-index: 2; width: 9px; height: 9px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(0,0,0,.18); }
+.pui-dot-pending { background: #f59e0b; }
+.pui-dot-approved { background: var(--pui-ok); }
+.pui-thumb { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--pui-bg); }
+.pui-thumb.pui-empty { display: flex; align-items: center; justify-content: center; color: var(--pui-muted); font-size: 12px; }
+.pui-meta { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 12px; }
+.pui-tags { display: flex; gap: 5px; flex-wrap: wrap; min-height: 18px; }
+.pui-chip { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--pui-line); color: var(--pui-muted); }
+.pui-sub { color: var(--pui-muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pui-sender { display: flex; gap: 6px; align-items: center; color: var(--pui-muted); font-size: 12px; }
+.pui-avatar { width: 20px; height: 20px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--pui-accent); color: #fff; font-size: 11px; flex: none; }
+.pui-muted { color: var(--pui-muted); }
+.pui-pager { display: flex; gap: 16px; align-items: center; justify-content: center; padding: 22px 0 8px; color: var(--pui-muted); font-size: 13px; }
+.pui-pager a { color: var(--pui-accent); text-decoration: none; }
+.pui-empty-state { border: 1px dashed var(--pui-line); border-radius: 12px; padding: 48px 20px; text-align: center; color: var(--pui-muted); }
+.pui-error { display: none; margin-bottom: 12px; padding: 9px 12px; border-radius: 8px; background: rgba(220,38,38,.12); color: var(--pui-danger); font-size: 13px; }
+.pui-error.show { display: block; }
+.pui-bulk { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 20; display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-radius: 999px; background: var(--pui-card); border: 1px solid var(--pui-line); box-shadow: 0 10px 28px rgba(0,0,0,.22); font-size: 13px; }
+.pui-bulk[hidden] { display: none; }
+.pui-bulk span { color: var(--pui-muted); }
+.pui-bulk b { color: var(--pui-text); }
+.pui-bulk button, .pui-actions button, .pui-drawer-head button { font: inherit; padding: 6px 12px; border: 1px solid var(--pui-line); border-radius: 999px; background: var(--pui-card); color: var(--pui-text); cursor: pointer; }
+.pui-bulk button:hover, .pui-actions button:hover { border-color: var(--pui-accent); }
+.pui-bulk .pui-primary, .pui-actions .pui-primary { background: var(--pui-accent); border-color: var(--pui-accent); color: #fff; }
+.pui-danger { color: var(--pui-danger) !important; }
+.pui-plain { border-color: transparent !important; color: var(--pui-muted) !important; }
+.pui-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.38); z-index: 30; }
+.pui-backdrop[hidden] { display: none; }
+.pui-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 92vw); z-index: 31; background: var(--pui-card); border-left: 1px solid var(--pui-line); padding: 18px; overflow: auto; box-shadow: -18px 0 42px rgba(0,0,0,.24); }
+.pui-drawer[hidden] { display: none; }
+.pui-drawer-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+.pui-drawer-head code { font-size: 12px; color: var(--pui-muted); }
+.pui-drawer img { width: 100%; border-radius: 10px; background: var(--pui-bg); display: block; margin-bottom: 14px; }
+.pui-drawer img[hidden] { display: none; }
+.pui-drawer dl { display: grid; grid-template-columns: 62px 1fr; gap: 8px 10px; margin: 0 0 16px; font-size: 13px; }
+.pui-drawer dt { color: var(--pui-muted); }
+.pui-drawer dd { margin: 0; word-break: break-all; }
+.pui-drawer label { display: block; color: var(--pui-muted); font-size: 13px; margin-bottom: 6px; }
+.pui-drawer input { width: 100%; box-sizing: border-box; font: inherit; padding: 8px 10px; border: 1px solid var(--pui-line); border-radius: 8px; background: var(--pui-bg); color: var(--pui-text); margin-bottom: 12px; }
+.pui-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+</style>
+
+<div class="pui-wrap">
+  <div class="pui-error" id="pui-error" role="alert"></div>
+
+  <div class="pui-head">
+    <div>
+      <h1>史官档案</h1>
+      <p class="pui-summary">共 {{.Total}} 条 · <a href="{{.HrefPending}}">待审批 {{.Pending}}</a> · <a href="{{.HrefApproved}}">已入库 {{.Approved}}</a></p>
+    </div>
+    <nav class="pui-seg" aria-label="按状态筛选">
+      <a class="{{if eq .Status ""}}on{{end}}" href="{{.HrefAll}}">全部 {{.AllCount}}</a>
+      <a class="{{if eq .Status "pending"}}on{{end}}" href="{{.HrefPending}}">待审批 {{.Pending}}</a>
+      <a class="{{if eq .Status "approved"}}on{{end}}" href="{{.HrefApproved}}">已入库 {{.Approved}}</a>
+    </nav>
+  </div>
+
+  <div class="pui-toolbar">
+    <label>会话
+      <select id="pui-scope">
+        <option value="">全部会话</option>
+        {{range .Scopes}}<option value="{{.ID}}" {{if .Selected}}selected{{end}}>{{.Label}}</option>{{end}}
+      </select>
+    </label>
+    <label>标签
+      <select id="pui-tag">
+        <option value="">全部标签</option>
+        {{range .Tags}}<option value="{{.Name}}" {{if eq .Name $.Tag}}selected{{end}}>{{.Name}}（{{.Count}}）</option>{{end}}
+      </select>
+    </label>
+    <a class="pui-reset" href="{{.ResetHref}}">重置</a>
+    <span class="pui-count">当前 {{.Total}} 条</span>
+  </div>
+
+  {{if .Entries}}
+  <div class="pui-grid" id="pui-grid">
+    {{range .Entries}}
+    <article class="pui-card" tabindex="0" role="button"
+      data-pui-id="{{.ID}}" data-pui-status="{{.Status}}" data-pui-status-label="{{.StatusLabel}}"
+      data-pui-sender="{{.SenderLabel}}" data-pui-scope="{{.ScopeLabel}}" data-pui-scope-id="{{.ScopeID}}"
+      data-pui-created="{{.CreatedTitle}}" data-pui-tags="{{.TagsLine}}"
+      data-pui-asset="{{.AssetURL}}" data-pui-thumb="{{.ThumbURL}}">
+      <label class="pui-check" title="选择这条记录"><input type="checkbox" data-pui-select value="{{.ID}}"></label>
+      <span class="pui-dot pui-dot-{{.Status}}" title="{{.StatusLabel}}"></span>
+      {{if .ThumbURL}}<img class="pui-thumb" src="{{.ThumbURL}}" alt="记录 {{.ID}}" loading="lazy">{{else}}<div class="pui-thumb pui-empty">无预览</div>{{end}}
+      <div class="pui-meta">
+        <div class="pui-tags">{{range .Tags}}<span class="pui-chip">{{.}}</span>{{else}}<span class="pui-muted">无标签</span>{{end}}</div>
+        <div class="pui-sub">{{.ScopeLabel}} · {{.CreatedLabel}}</div>
+        <div class="pui-sender"><span class="pui-avatar">{{.Initial}}</span>{{.SenderLabel}}</div>
+      </div>
+    </article>
+    {{end}}
+  </div>
+
+  <div class="pui-pager">
+    {{if .PrevHref}}<a href="{{.PrevHref}}">← 上一页</a>{{end}}
+    <span>第 {{.Page}} / {{.Pages}} 页 · 共 {{.Total}} 条</span>
+    {{if .NextHref}}<a href="{{.NextHref}}">下一页 →</a>{{end}}
+  </div>
+  {{else}}
+  <div class="pui-empty-state">
+    没有符合条件的记录。<br>
+    让群成员引用图片发送「史官 记录 标签」，或调整上方的会话与标签筛选。
+  </div>
+  {{end}}
+</div>
+
+<div class="pui-bulk" id="pui-bulk" hidden>
+  <span>已选 <b id="pui-bulk-count">0</b> 条</span>
+  <button type="button" class="pui-primary" data-pui-bulk="approve">批量批准</button>
+  <button type="button" data-pui-bulk="reject">批量拒绝</button>
+  <button type="button" class="pui-danger" data-pui-bulk="delete">批量删除</button>
+  <button type="button" class="pui-plain" id="pui-bulk-clear">清除</button>
+</div>
+
+<div class="pui-backdrop" id="pui-backdrop" hidden></div>
+<aside class="pui-drawer" id="pui-drawer" hidden aria-label="记录详情">
+  <div class="pui-drawer-head">
+    <code id="pui-d-id"></code>
+    <button type="button" id="pui-close">关闭</button>
+  </div>
+  <img id="pui-d-img" alt="记录原图" hidden>
+  <dl>
+    <dt>状态</dt><dd id="pui-d-status"></dd>
+    <dt>会话</dt><dd id="pui-d-scope"></dd>
+    <dt>提交</dt><dd id="pui-d-sender"></dd>
+    <dt>时间</dt><dd id="pui-d-created"></dd>
+    <dt>标签</dt><dd id="pui-d-tags"></dd>
+  </dl>
+  <label for="pui-d-taginput">编辑标签（空格分隔，最多 16 个）</label>
+  <input id="pui-d-taginput" type="text" autocomplete="off">
+  <div class="pui-actions">
+    <button type="button" class="pui-primary" data-pui-drawer="approve" id="pui-d-approve">批准</button>
+    <button type="button" data-pui-drawer="reject" id="pui-d-reject">拒绝</button>
+    <button type="button" data-pui-drawer="tags">保存标签</button>
+    <button type="button" class="pui-danger" data-pui-drawer="delete" id="pui-d-delete">删除</button>
+  </div>
+</aside>
+
+<script>
+(function () {
+  "use strict";
+
+  var root = document;
+  var errorBox = document.getElementById("pui-error");
+  var grid = document.getElementById("pui-grid");
+  var bulk = document.getElementById("pui-bulk");
+  var bulkCount = document.getElementById("pui-bulk-count");
+  var backdrop = document.getElementById("pui-backdrop");
+  var drawer = document.getElementById("pui-drawer");
+  var selected = new Set();
+  var current = null;
+  var confirmDelete = false;
+  var confirmTimer = null;
+
+  function showError(message) {
+    if (!errorBox) return;
+    errorBox.textContent = message || "操作失败";
+    errorBox.classList.add("show");
+    window.scrollTo(0, 0);
+  }
+
+  function clearError() {
+    if (errorBox) errorBox.classList.remove("show");
+  }
+
+  function call(request) {
+    if (!window.relaybotConsole || typeof window.relaybotConsole.call !== "function") {
+      return Promise.reject(new Error("请从 RelayBot 插件控制台打开工作台"));
+    }
+    return window.relaybotConsole.call(request);
+  }
+
+  function run(request) {
+    clearError();
+    return call(request).then(function (response) {
+      if (response && response.ok === false) {
+        throw new Error(response.error || "操作失败");
+      }
+      return response || {};
+    });
+  }
+
+  function reloadAfter(response) {
+    if (response && response.message) {
+      try { window.sessionStorage.setItem("relaybotArchiveFlash", response.message); } catch (e) {}
+    }
+    // Inside the sandbox this must go through the host bridge: a reload started
+    // by the frame itself is cross-site and loses the session cookie.
+    if (window.relaybotConsole && window.relaybotConsole.reload) window.relaybotConsole.reload();
+    else window.location.reload();
+  }
+
+  function selectedIDs() {
+    return Array.from(selected);
+  }
+
+  function updateBulk() {
+    if (!bulk) return;
+    var size = selected.size;
+    bulk.hidden = size === 0;
+    if (bulkCount) bulkCount.textContent = String(size);
+  }
+
+  if (grid) {
+    grid.addEventListener("click", function (event) {
+      var card = event.target.closest(".pui-card");
+      if (!card) return;
+      if (event.target.closest(".pui-check")) return;
+      openDrawer(card);
+    });
+    grid.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      var card = event.target.closest(".pui-card");
+      if (!card || event.target.closest(".pui-check")) return;
+      event.preventDefault();
+      openDrawer(card);
+    });
+    grid.addEventListener("change", function (event) {
+      var input = event.target.closest("input[data-pui-select]");
+      if (!input) return;
+      if (input.checked) selected.add(input.value); else selected.delete(input.value);
+      updateBulk();
+    });
+  }
+
+  function openDrawer(card) {
+    current = card;
+    confirmDelete = false;
+    resetDeleteButton();
+    document.getElementById("pui-d-id").textContent = "#" + card.dataset.puiId;
+    document.getElementById("pui-d-status").textContent = card.dataset.puiStatusLabel || "";
+    var scope = card.dataset.puiScope || "";
+    if (card.dataset.puiScopeId && card.dataset.puiScopeId !== scope) {
+      scope += "（" + card.dataset.puiScopeId + "）";
+    }
+    document.getElementById("pui-d-scope").textContent = scope;
+    document.getElementById("pui-d-sender").textContent = card.dataset.puiSender || "";
+    document.getElementById("pui-d-created").textContent = card.dataset.puiCreated || "";
+    document.getElementById("pui-d-tags").textContent = card.dataset.puiTags || "无标签";
+    document.getElementById("pui-d-taginput").value = card.dataset.puiTags || "";
+    var image = document.getElementById("pui-d-img");
+    var asset = card.dataset.puiAsset || card.dataset.puiThumb || "";
+    if (asset) {
+      image.src = asset;
+      image.hidden = false;
+    } else {
+      image.removeAttribute("src");
+      image.hidden = true;
+    }
+    var pending = card.dataset.puiStatus === "pending";
+    document.getElementById("pui-d-approve").hidden = !pending;
+    document.getElementById("pui-d-reject").hidden = !pending;
+    drawer.hidden = false;
+    backdrop.hidden = false;
+  }
+
+  function closeDrawer() {
+    drawer.hidden = true;
+    backdrop.hidden = true;
+    current = null;
+    confirmDelete = false;
+    resetDeleteButton();
+  }
+
+  function resetDeleteButton() {
+    var button = document.getElementById("pui-d-delete");
+    if (button) button.textContent = "删除";
+    if (confirmTimer) {
+      window.clearTimeout(confirmTimer);
+      confirmTimer = null;
+    }
+  }
+
+  function requireDeleteConfirm(button) {
+    if (confirmDelete) return true;
+    confirmDelete = true;
+    button.textContent = "确认删除";
+    confirmTimer = window.setTimeout(function () {
+      confirmDelete = false;
+      resetDeleteButton();
+    }, 4000);
+    return false;
+  }
+
+  if (backdrop) backdrop.addEventListener("click", closeDrawer);
+  var closeButton = document.getElementById("pui-close");
+  if (closeButton) closeButton.addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && drawer && !drawer.hidden) closeDrawer();
+  });
+
+  var drawerActions = document.querySelectorAll("[data-pui-drawer]");
+  Array.prototype.forEach.call(drawerActions, function (button) {
+    button.addEventListener("click", function () {
+      if (!current) return;
+      var id = current.dataset.puiId;
+      var action = button.getAttribute("data-pui-drawer");
+      if (action === "tags") {
+        var input = document.getElementById("pui-d-taginput");
+        var tags = (input.value || "").split(/\s+/).filter(Boolean);
+        if (!tags.length) { showError("至少需要一个标签"); return; }
+        run({ action: "tags", id: id, tags: tags }).then(reloadAfter).catch(function (err) { showError(err.message); });
+        return;
+      }
+      if (action === "delete" && !requireDeleteConfirm(button)) return;
+      run({ action: action, id: id }).then(reloadAfter).catch(function (err) { showError(err.message); });
+    });
+  });
+
+  var bulkActions = document.querySelectorAll("[data-pui-bulk]");
+  Array.prototype.forEach.call(bulkActions, function (button) {
+    button.addEventListener("click", function () {
+      var ids = selectedIDs();
+      if (!ids.length) return;
+      run({ action: button.getAttribute("data-pui-bulk"), ids: ids }).then(reloadAfter).catch(function (err) { showError(err.message); });
+    });
+  });
+
+  var clearButton = document.getElementById("pui-bulk-clear");
+  if (clearButton) {
+    clearButton.addEventListener("click", function () {
+      selected.clear();
+      Array.prototype.forEach.call(document.querySelectorAll("input[data-pui-select]"), function (input) { input.checked = false; });
+      updateBulk();
+    });
+  }
+
+  function applyFilters() {
+    var params = new URLSearchParams(window.location.search);
+    var scope = document.getElementById("pui-scope");
+    var tag = document.getElementById("pui-tag");
+    if (scope && scope.value) params.set("scope", scope.value); else params.delete("scope");
+    if (tag && tag.value) params.set("tag", tag.value); else params.delete("tag");
+    params.delete("page");
+    var query = params.toString();
+    var target = window.location.pathname + (query ? "?" + query : "");
+    if (window.relaybotConsole && window.relaybotConsole.navigate) window.relaybotConsole.navigate(target);
+    else window.location.search = query ? "?" + query : "";
+  }
+
+  var scopeSelect = document.getElementById("pui-scope");
+  var tagSelect = document.getElementById("pui-tag");
+  if (scopeSelect) scopeSelect.addEventListener("change", applyFilters);
+  if (tagSelect) tagSelect.addEventListener("change", applyFilters);
+
+  try {
+    var flash = window.sessionStorage.getItem("relaybotArchiveFlash");
+    if (flash) {
+      window.sessionStorage.removeItem("relaybotArchiveFlash");
+      var notice = document.createElement("div");
+      notice.className = "pui-error show";
+      notice.style.background = "rgba(21,128,61,.12)";
+      notice.style.color = "var(--pui-ok)";
+      notice.textContent = flash;
+      if (errorBox && errorBox.parentNode) errorBox.parentNode.insertBefore(notice, errorBox.nextSibling);
+    }
+  } catch (e) {}
+
+  updateBulk();
+})();
+</script>

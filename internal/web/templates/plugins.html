@@ -1,0 +1,112 @@
+{{define "plugins.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>插件</h1>
+    <div class="sub">共 {{len .Plugins}} 个插件 · 卡片顺序即运行排序</div>
+  </div>
+</div>
+{{template "flash" .}}
+
+<form class="dropzone" method="post" enctype="multipart/form-data" action="/plugins/upload" data-upload>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="file" name="file" accept=".zip,application/zip">
+  <div>点击安装新插件 · 拖动 zip 到此处</div>
+</form>
+
+<div class="stack" data-plugin-list>
+{{range .Plugins}}
+<article class="card plugin-card" draggable="true" data-plugin-id="{{.Plugin.ID}}" data-card-link="/permissions?plugin={{.Plugin.ID}}">
+  <div class="plugin-head">
+    <div class="plugin-id">
+      <span class="drag-handle" title="拖动排序">⠿</span>
+      <div>
+        <div class="plugin-title">
+          <h2>{{.Plugin.Name}}</h2>
+          <span class="muted mono">{{.Plugin.ID}} · v{{.Plugin.Version}}</span>
+          <span class="status-dot {{if .GlobalEnabled}}on{{else}}off{{end}}" title="{{if .GlobalEnabled}}全局启用{{else}}全局停用{{end}}" aria-label="{{if .GlobalEnabled}}全局启用{{else}}全局停用{{end}}"></span>
+        </div>
+        {{if .Plugin.Description}}<div class="plugin-desc">{{.Plugin.Description}}</div>{{end}}
+        <div class="plugin-meta chips">
+          <span class="badge">{{if eq .Source "uploaded"}}上传安装{{else if eq .Source "builtin"}}内置{{else}}文件缺失{{end}}</span>
+          {{if .Plugin.System}}<span class="badge warn">系统级</span>{{end}}
+          {{if not .UploadedAt.IsZero}}<span class="badge muted">上传于 {{timefmt .UploadedAt}}</span>{{end}}
+          {{if .Overridden}}<span class="badge muted">已覆盖内置</span>{{end}}
+          {{range .Capabilities}}<span class="chip accent" title="{{.Name}}{{if .Description}} · {{.Description}}{{end}}">{{.Label}}</span>{{end}}
+        </div>
+      </div>
+    </div>
+    <div class="plugin-actions">
+      <form method="post" action="/plugins/{{.Plugin.ID}}/global" data-async data-autosave>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <div class="seg" role="group" aria-label="全局状态">
+          <label><input type="radio" name="enabled" value="1" {{if .GlobalEnabled}}checked{{end}}><span class="on">启动</span></label>
+          <label><input type="radio" name="enabled" value="0" {{if not .GlobalEnabled}}checked{{end}}><span class="off">停用</span></label>
+        </div>
+        <noscript><button class="sm" type="submit">保存</button></noscript>
+      </form>
+      {{if .HasConsole}}<a class="btn sm" href="/plugins/{{.Plugin.ID}}/console">控制台</a>{{end}}
+    </div>
+  </div>
+
+  <div class="plugin-body">
+    <div class="cap-row">
+      {{if or .Commands .Keywords}}
+        {{range .Commands}}<span class="cmd {{if .Owner}}admin{{end}}{{if .Estimated}} estimated{{end}}" data-tip="{{range $index, $line := .TipLines}}{{if $index}}&#10;{{end}}{{$line}}{{end}}"><span class="cmd-root">{{.Root}}</span>{{if .Tail}}<span class="cmd-tail">{{.Tail}}</span>{{end}}</span>{{end}}
+        {{range .Keywords}}<span class="kw" data-tip="关键字：{{.Keyword}}{{if .Alias}}&#10;别名：{{.Alias}}{{end}}&#10;用法：消息中包含“{{.Keyword}}”即可触发该插件"><span class="kw-name">{{.Keyword}}</span></span>{{end}}
+      {{else}}
+        <span class="muted">未注册命令或关键字</span>
+      {{end}}
+    </div>
+
+    <form method="post" action="/plugins/{{.Plugin.ID}}/settings" class="settings-row" data-async data-autosave>
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <label>排序<input type="number" name="sort_order" value="{{.Plugin.SortOrder}}" min="0" step="1"></label>
+      <label>超时（秒）<input type="number" name="timeout_seconds" value="{{.Plugin.TimeoutSeconds}}" min="1" max="300"></label>
+      <label>并发<input type="number" name="concurrency" value="{{.Plugin.Concurrency}}" min="1" max="16"></label>
+      <noscript><button class="sm" type="submit">保存</button></noscript>
+    </form>
+
+    <form class="dropzone" method="post" enctype="multipart/form-data" action="/plugins/{{.Plugin.ID}}/upload" data-upload data-reload="1">
+      <input type="hidden" name="csrf" value="{{$.CSRF}}">
+      <input type="file" name="file" accept=".zip,.exe,application/zip,application/octet-stream">
+      <div>点击更新插件 · 拖动文件到此处</div>
+    </form>
+
+    <div class="plugin-foot">
+      {{if .Plugin.System}}<span class="badge muted">系统级插件的更新包需保留 "system": true</span>{{end}}
+      <form class="inline" method="post" action="/plugins/{{.Plugin.ID}}/reload" data-async>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="ghost sm" type="submit">热重载</button>
+      </form>
+      {{if .CanReset}}
+      <form class="inline" method="post" action="/plugins/{{.Plugin.ID}}/reset" data-async>
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="ghost sm" type="submit">还原内置</button>
+      </form>
+      {{end}}
+      {{if .CanUninstall}}
+      <form class="inline" method="post" action="/plugins/{{.Plugin.ID}}/uninstall" data-async data-reload="1" data-confirm="卸载插件「{{.Plugin.Name}}」？插件文件、权限策略和配置将被删除；插件私有数据目录会保留。">
+        <input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="danger sm" type="submit">卸载</button>
+      </form>
+      {{end}}
+      {{if .Plugin.DescriptorJSON}}
+      <details class="section" style="margin:0 0 0 auto;background:transparent;">
+        <summary style="padding:2px 0;">描述符</summary>
+        <pre>{{.Plugin.DescriptorJSON}}</pre>
+      </details>
+      {{end}}
+    </div>
+  </div>
+</article>
+{{else}}
+<div class="card">
+  <div class="empty">
+    <strong>尚未安装插件</strong>
+    上传插件 zip 安装，内置插件也会在服务启动时自动注册。
+  </div>
+</div>
+{{end}}
+</div>
+<script src="/assets/plugins.js?v={{.Version}}" defer></script>
+{{template "foot" .}}{{end}}

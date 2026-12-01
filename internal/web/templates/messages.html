@@ -1,0 +1,77 @@
+{{define "messages.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>消息</h1>
+    <div class="sub">入站与出站消息、路由结果和忽略原因</div>
+  </div>
+  <div class="page-head-actions">
+    <a class="btn" href="/messages/export?conversation={{urlquery .Filter.ConversationID}}&amp;sender={{urlquery .Filter.SenderID}}&amp;q={{urlquery .Filter.Query}}&amp;from={{.MessageFrom}}&amp;to={{.MessageTo}}">导出 CSV</a>
+  </div>
+</div>
+{{template "flash" .}}
+
+<div class="card">
+  <form method="get" action="/messages">
+    <div class="message-filters">
+      <label class="field"><span>会话</span>
+        <select name="conversation" data-combo data-free="true" data-placeholder="全部会话（群名或 ID）">
+          <option value="">全部会话</option>
+          {{range .ConversationOptions}}<option value="{{.ID}}" data-search="{{.Search}}" {{if eq .ID $.Filter.ConversationID}}selected{{end}}>{{.Title}}（{{.ID}}）</option>{{end}}
+        </select>
+      </label>
+      <label class="field"><span>发送者</span>
+        <select name="sender" data-combo data-free="true" data-placeholder="全部发送者（昵称或 wxid）">
+          <option value="">全部发送者</option>
+          {{range .SenderOptions}}<option value="{{.ID}}" data-search="{{.Search}}" {{if eq .ID $.Filter.SenderID}}selected{{end}}>{{.Title}}（{{.ID}}）</option>{{end}}
+        </select>
+      </label>
+      <label class="field"><span>关键字</span><input type="search" name="q" value="{{.Filter.Query}}" placeholder="搜索消息正文"></label>
+      <label class="field"><span>起始日期</span><input type="date" name="from" value="{{.MessageFrom}}"></label>
+      <label class="field"><span>结束日期</span><input type="date" name="to" value="{{.MessageTo}}"></label>
+    </div>
+    <div class="row" style="margin-top:4px;">
+      <button class="primary" type="submit">查询</button>
+      <a class="btn ghost" href="/messages">重置</a>
+      <span class="muted">共 {{.MessageTotal}} 条</span>
+    </div>
+  </form>
+</div>
+
+<div class="card flush">
+  <div class="table-wrap" style="border:0;border-radius:0;">
+    <table>
+      <thead><tr><th>时间</th><th>会话</th><th>发送者</th><th>方向</th><th>内容</th><th>状态</th></tr></thead>
+      <tbody>
+      {{range .Messages}}
+      <tr>
+        <td class="muted mono" style="white-space:nowrap;">{{timefmt .Timestamp}}</td>
+        <td><div class="clamp-sm" title="{{.ConversationName}} {{.ConversationID}}">{{.ConversationName}}{{if .ConversationName}} {{end}}<span class="muted mono">{{.ConversationID}}</span></div></td>
+        <td><div class="clamp-sm" title="{{.SenderName}} {{.SenderID}}">{{.SenderName}}{{if .SenderName}} {{end}}<span class="muted mono">{{.SenderID}}</span></div></td>
+        <td>{{if eq .Direction "outbound"}}<span class="badge">发送</span>{{else}}<span class="badge muted">收到</span>{{end}}</td>
+        <td><div class="clamp" title="{{.Body}}">{{truncate .Body 120}}</div></td>
+        <td>
+          {{if .Ignored}}<span class="badge warn">忽略 · {{.IgnoreReason}}</span>
+          {{else if .SendResult}}<span class="badge ok" title="{{.SendResult}}">{{truncate .SendResult 60}}</span>
+          {{else}}<span class="muted">—</span>{{end}}
+        </td>
+      </tr>
+      {{else}}
+      <tr><td colspan="6">
+        {{if .MessageFiltered}}
+        <div class="empty"><strong>没有符合筛选条件的消息</strong>放宽会话、发送者或日期后重试。<div><a class="btn sm" href="/messages">清除筛选</a></div></div>
+        {{else}}
+        <div class="empty"><strong>今天还没有消息</strong>调整日期范围，或等 Core 收到新消息。</div>
+        {{end}}
+      </td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="pager">
+  {{if .MessagePrevURL}}<a href="{{.MessagePrevURL}}">← 上一页</a>{{end}}
+  <span class="muted">第 {{.MessagePage}} / {{.MessagePages}} 页 · 每页 100 条</span>
+  {{if .MessageNextURL}}<a href="{{.MessageNextURL}}">下一页 →</a>{{end}}
+</div>
+{{template "foot" .}}{{end}}
