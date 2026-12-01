@@ -666,8 +666,7 @@ func TestSendQuoteRequestShape(t *testing.T) {
 }
 
 func TestReferForBuildsReferFromIncoming(t *testing.T) {
-	message := Incoming{
-		CoreID: "12", CoreNewID: "99", Body: "史官 记录 风景", MessageType: "1",
+	message := Incoming{CoreID: "12", CoreNewID: "99", Body: "史官 记录 风景", MessageType: "1",
 		Timestamp: time.Unix(1700000000, 0), ChatType: "group", RoomID: "room@chatroom",
 		SenderID: "wxid_user", SenderName: "",
 		RawJSON: `{"content":{"value":"史官 记录 风景"},"create_time":1700000000,"id":12,"new_id":99,` +
@@ -686,8 +685,7 @@ func TestReferForBuildsReferFromIncoming(t *testing.T) {
 }
 
 func TestReferForFallsBackWithoutRawJSON(t *testing.T) {
-	message := Incoming{
-		CoreID: "12", Body: "你好", MessageType: "app",
+	message := Incoming{CoreID: "12", Body: "你好", MessageType: "app",
 		Timestamp: time.Unix(1700000000, 0), SenderID: "wxid_peer", SenderName: "李四",
 	}
 	refer := ReferFor(message)

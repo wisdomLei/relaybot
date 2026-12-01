@@ -92,7 +92,7 @@ func TestMessageFiltersMatchResolvedNames(t *testing.T) {
 	st := testStore(t)
 	now := time.Now()
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "name-filter-1", ConversationID: "10001@chatroom", ConversationName: "产品研发群",
+		ExternalID: "name-filter-1", ConversationID: "10001@chatroom", ConversationName: "产品研发群",
 		ChatType: domain.ChatGroup, RoomID: "10001@chatroom",
 		SenderID: "wxid_zhang", SenderName: "张三",
 		Direction: domain.DirectionInbound, MessageType: "text", Body: "今天发版",
@@ -101,7 +101,7 @@ func TestMessageFiltersMatchResolvedNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "name-filter-2", ConversationID: "wxid_li", ConversationName: "李四",
+		ExternalID: "name-filter-2", ConversationID: "wxid_li", ConversationName: "李四",
 		ChatType: domain.ChatPrivate, SenderID: "wxid_li", SenderName: "李四",
 		Direction: domain.DirectionInbound, MessageType: "text", Body: "收到",
 		Timestamp: now,

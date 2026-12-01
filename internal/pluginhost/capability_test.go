@@ -5,12 +5,13 @@ import (
 	"strings"
 	"testing"
 
+	"relaybot/internal/config"
 	"relaybot/internal/domain"
 	"relaybot/internal/pluginabi"
 )
 
 func TestSharedKeywordCapabilityDoesNotConflict(t *testing.T) {
-	supervisor, _ := newRemoteSupervisor(t)
+	supervisor := New(config.Config{}, nil, nil, nil, nil)
 	specs := []pluginabi.CapabilitySpec{{Name: domain.CapabilityKeyword}}
 	if err := supervisor.registerCapabilities("echo", specs); err != nil {
 		t.Fatalf("register echo: %v", err)

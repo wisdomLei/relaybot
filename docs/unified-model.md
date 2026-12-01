@@ -248,8 +248,8 @@ type Outbound struct {
 - 删除 `Message.Text` 和 `Outbound.Text/Parts`，文本就是单个 `text` 段。用
   `channel.TextSegments("...")` 之类的构造函数减少调用方样板代码。
 - 分段顺序就是发送/展示顺序；图文视频混排直接表达为多个段。
-- 入站媒体不再依赖 `NativeMessage`：适配器把可用的媒体解析成 `Segment{Media}`，
-  无法解析的平台结构放 `Passthrough`。适配器迁出后 `NativeMessage` 删除。
+- 入站媒体不依赖平台原始结构：适配器把可用的媒体解析成 `Segment{Media}`，
+  无法解析的平台结构放 `Passthrough`。`NativeMessage` 已删除。
 
 ### 4.2 出站语义
 
@@ -440,7 +440,7 @@ type AccountStatus struct {
 3. **协议**：更新 `channel/protocol` 的 manifest、事件、出站、回执映射和测试。
 4. **宿主内部**：engine、store、web 适配 `Segments`、多消息回执和账户状态。
 5. **微信适配器**：在进程内先完成映射；随后整体迁出时直接使用协议类型。
-6. **清理**：删除 `NativeMessage`、`Message.Text`、`Outbound.Text/Parts` 和
+6. **清理**：已删除 `NativeMessage`、`Message.Text`、`Outbound.Text/Parts` 和
    `MediaInput`，统一为 `Media`。
 
 ## 10. 已确认的边界

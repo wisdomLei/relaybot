@@ -76,6 +76,22 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
+	// Databases written by the pre-generic WeChat host identify messages by
+	// core_key. The neutral schema keys by (channel_id, external_id), so the old
+	// table is staged under another name, recreated below, and copied over.
+	// Nothing in the new schema knows a WeChat numeric type or Core id.
+	legacyMessages, err := s.detectLegacyMessages(ctx)
+	if err != nil {
+		return err
+	}
+	if legacyMessages {
+		if _, err := s.db.ExecContext(ctx, `ALTER TABLE "messages" RENAME TO "messages_legacy"`); err != nil {
+			return fmt.Errorf("stage legacy messages: %w", err)
+		}
+		if err := s.dropIndexesOn(ctx, "messages_legacy"); err != nil {
+			return err
+		}
+	}
 	const schema = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
 	version INTEGER PRIMARY KEY,
@@ -131,29 +147,34 @@ CREATE TABLE IF NOT EXISTS room_members (
 
 CREATE TABLE IF NOT EXISTS messages (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	core_key TEXT NOT NULL,
-	core_id TEXT NOT NULL DEFAULT '',
-	core_new_id TEXT NOT NULL DEFAULT '',
+	channel_id TEXT NOT NULL,
+	external_id TEXT NOT NULL,
+	event_id TEXT NOT NULL DEFAULT '',
 	conversation_id TEXT NOT NULL,
 	chat_type TEXT NOT NULL,
 	room_id TEXT NOT NULL DEFAULT '',
 	sender_id TEXT NOT NULL DEFAULT '',
 	sender_name TEXT NOT NULL DEFAULT '',
 	direction TEXT NOT NULL,
+	kind TEXT NOT NULL DEFAULT 'chat',
 	message_type TEXT NOT NULL DEFAULT 'text',
 	body TEXT NOT NULL DEFAULT '',
 	ai_text TEXT NOT NULL DEFAULT '',
-	raw_json TEXT NOT NULL DEFAULT '',
+	segments_json TEXT NOT NULL DEFAULT '',
+	passthrough_json TEXT NOT NULL DEFAULT '',
+	reply_to_id TEXT NOT NULL DEFAULT '',
 	timestamp TEXT NOT NULL,
 	mentioned INTEGER NOT NULL DEFAULT 0,
 	quoted_bot INTEGER NOT NULL DEFAULT 0,
-	quote_target TEXT NOT NULL DEFAULT '',
+	quote_sender TEXT NOT NULL DEFAULT '',
+	quote_text TEXT NOT NULL DEFAULT '',
 	send_result TEXT NOT NULL DEFAULT '',
 	ignored INTEGER NOT NULL DEFAULT 0,
 	ignore_reason TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_core_key ON messages(core_key);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_identity ON messages(channel_id, external_id) WHERE external_id<>'';
+CREATE INDEX IF NOT EXISTS idx_messages_channel_conversation_time ON messages(channel_id, conversation_id, timestamp DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation_time ON messages(conversation_id, timestamp DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_sender_time ON messages(sender_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(timestamp DESC);
@@ -307,6 +328,28 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
 	}
+	if legacyMessages {
+		if _, err := s.db.ExecContext(ctx, `
+			INSERT INTO messages (
+				channel_id, external_id, event_id, conversation_id, chat_type,
+				room_id, sender_id, sender_name, direction, kind, message_type,
+				body, ai_text, segments_json, passthrough_json, reply_to_id,
+				timestamp, mentioned, quoted_bot, quote_sender, quote_text,
+				send_result, ignored, ignore_reason, created_at
+			)
+			SELECT
+				'wechat', core_key, '', conversation_id, chat_type,
+				room_id, sender_id, sender_name, direction, 'chat', message_type,
+				body, '', '', raw_json, '',
+				timestamp, mentioned, quoted_bot, quote_target, '',
+				send_result, ignored, ignore_reason, created_at
+			FROM messages_legacy`); err != nil {
+			return fmt.Errorf("copy legacy messages: %w", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `DROP TABLE "messages_legacy"`); err != nil {
+			return fmt.Errorf("drop legacy messages: %w", err)
+		}
+	}
 	if err := s.ensureColumn(ctx, "plugins", "builtin", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
@@ -342,12 +385,64 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_
 	if err := s.ensureColumn(ctx, "plugin_group_policies", "enabled_set", "INTEGER NOT NULL DEFAULT 1"); err != nil {
 		return err
 	}
-	if _, err := s.db.ExecContext(ctx, `
-		DROP INDEX IF EXISTS idx_messages_core_key;
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_core_key ON messages(core_key) WHERE core_key<>'';
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_core_id ON messages(core_id) WHERE core_id<>'';
-		CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_core_new_id ON messages(core_new_id) WHERE core_new_id<>'';`); err != nil {
-		return fmt.Errorf("migrate message deduplication: %w", err)
+	return nil
+}
+
+func (s *Store) detectLegacyMessages(ctx context.Context) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, `PRAGMA table_info("messages")`)
+	if err != nil {
+		return false, fmt.Errorf("inspect messages schema: %w", err)
+	}
+	defer rows.Close()
+	var exists, hasChannelID, hasCoreKey bool
+	for rows.Next() {
+		var cid int
+		var name, kind string
+		var notNull, primary int
+		var defaultValue any
+		if err := rows.Scan(&cid, &name, &kind, &notNull, &defaultValue, &primary); err != nil {
+			return false, err
+		}
+		exists = true
+		switch strings.ToLower(name) {
+		case "channel_id":
+			hasChannelID = true
+		case "core_key":
+			hasCoreKey = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return exists && !hasChannelID && hasCoreKey, nil
+}
+
+func (s *Store) dropIndexesOn(ctx context.Context, table string) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name=? AND name NOT LIKE 'sqlite_%'`, table)
+	if err != nil {
+		return fmt.Errorf("list %s indexes: %w", table, err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		names = append(names, name)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, err := s.db.ExecContext(ctx, "DROP INDEX "+quoteIdentifier(name)); err != nil {
+			return fmt.Errorf("drop index %s: %w", name, err)
+		}
 	}
 	return nil
 }

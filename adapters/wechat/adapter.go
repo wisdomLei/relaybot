@@ -7,12 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"relaybot/adapters/wechat/core"
+	"relaybot/adapters/wechat/media"
 	"relaybot/channel"
 )
 
@@ -38,9 +42,19 @@ type LoginStatus interface {
 type Adapter struct {
 	core  *core.Client
 	login LoginStatus
+	blobs channel.BlobStore
 
 	statusMu   sync.Mutex
 	lastStatus string
+}
+
+// SetBlobStore attaches the host media directory. Without it the adapter can
+// still report text and public image URLs, but cannot stage inbound bytes or
+// send blob-backed images.
+func (a *Adapter) SetBlobStore(blobs channel.BlobStore) {
+	if a != nil {
+		a.blobs = blobs
+	}
 }
 
 func New(client *core.Client, login LoginStatus) *Adapter {
@@ -58,8 +72,25 @@ func (a *Adapter) Capabilities() channel.Capabilities {
 	}
 	urlOnly := channel.Capability{
 		Support:     channel.Conditional,
-		Reason:      "WeChat Core sends media from HTTP(S) addresses",
+		Reason:      "WeChat Core sends this media type from HTTP(S) addresses",
 		Constraints: &channel.Constraints{MediaSources: []channel.MediaSource{channel.MediaSourceURL}},
+	}
+	imageSend := channel.Capability{
+		Support: channel.Supported,
+		Constraints: &channel.Constraints{
+			MediaSources: []channel.MediaSource{channel.MediaSourceURL, channel.MediaSourceBlob},
+			MaxBytes:     media.MaxImageBytes,
+		},
+	}
+	imageReceive := channel.Capability{
+		Support:     channel.Conditional,
+		Reason:      "inbound images are staged when Core can download them",
+		Constraints: &channel.Constraints{MaxBytes: media.MaxImageBytes},
+	}
+	voiceReceive := channel.Capability{
+		Support:     channel.Conditional,
+		Reason:      "inbound voices are staged from Core's voice download endpoint",
+		Constraints: &channel.Constraints{MaxBytes: 20 << 20},
 	}
 	groupRole := func(role, reason string) channel.Capability {
 		return channel.Capability{
@@ -77,7 +108,7 @@ func (a *Adapter) Capabilities() channel.Capabilities {
 			Text:        supported,
 			Mention:     groupOnly,
 			Reply:       supported,
-			Image:       urlOnly,
+			Image:       imageSend,
 			File:        urlOnly,
 			Voice:       urlOnly,
 			Video:       urlOnly,
@@ -87,12 +118,10 @@ func (a *Adapter) Capabilities() channel.Capabilities {
 			Text:    supported,
 			Quote:   supported,
 			Mention: supported,
-			// Media still arrives through the transitional Native payload and is
-			// resolved by the host's WeChat pipeline.
-			Image: channel.Capability{Support: channel.Unsupported, Reason: "media is resolved from Native payloads"},
-			File:  channel.Capability{Support: channel.Unsupported, Reason: "media is resolved from Native payloads"},
-			Voice: channel.Capability{Support: channel.Unsupported, Reason: "media is resolved from Native payloads"},
-			Video: channel.Capability{Support: channel.Unsupported, Reason: "media is resolved from Native payloads"},
+			Image:   imageReceive,
+			File:    channel.Capability{Support: channel.Unsupported, Reason: "WeChat Core exposes no stable file download API"},
+			Voice:   voiceReceive,
+			Video:   channel.Capability{Support: channel.Unsupported, Reason: "WeChat Core exposes no stable video download API"},
 		},
 		Session: channel.SessionCapabilities{RecallOwn: supported},
 		Manage: channel.ManageCapabilities{
@@ -304,13 +333,46 @@ func (a *Adapter) sendMedia(ctx context.Context, target string, segment channel.
 	if segment.Media == nil {
 		return core.Receipt{}, fmt.Errorf("%w: media segment has no source", channel.ErrUnsupported)
 	}
-	if segment.Media.Source != "" && segment.Media.Source != channel.MediaSourceURL {
-		return core.Receipt{}, fmt.Errorf("%w: WeChat accepts media URLs only", channel.ErrUnsupported)
+	source := segment.Media.Source
+	if source == "" {
+		switch {
+		case segment.Media.URL != "" && segment.Media.BlobID == "":
+			source = channel.MediaSourceURL
+		case segment.Media.BlobID != "" && segment.Media.URL == "":
+			source = channel.MediaSourceBlob
+		}
+	}
+	switch segment.Type {
+	case channel.SegmentImage:
+		if source == channel.MediaSourceURL {
+			return a.core.SendImageURL(ctx, target, segment.Media.URL)
+		}
+		if source == channel.MediaSourceBlob && a.blobs != nil {
+			reader, err := a.blobs.Open(ctx, segment.Media.BlobID)
+			if err != nil {
+				return core.Receipt{}, fmt.Errorf("%w: %w", channel.ErrNotFound, err)
+			}
+			defer reader.Close()
+			data, err := io.ReadAll(io.LimitReader(reader, media.MaxImageBytes+1))
+			if err != nil {
+				return core.Receipt{}, err
+			}
+			if len(data) > media.MaxImageBytes {
+				return core.Receipt{}, fmt.Errorf("%w: image exceeds %d bytes", channel.ErrUnsupported, media.MaxImageBytes)
+			}
+			name := segment.Media.Name
+			if strings.TrimSpace(name) == "" {
+				name = "image.png"
+			}
+			return a.core.SendImage(ctx, target, data, name)
+		}
+		return core.Receipt{}, fmt.Errorf("%w: WeChat image needs a url or blob", channel.ErrUnsupported)
+	}
+	if source != channel.MediaSourceURL {
+		return core.Receipt{}, fmt.Errorf("%w: WeChat accepts urls for this media type", channel.ErrUnsupported)
 	}
 	address := segment.Media.URL
 	switch segment.Type {
-	case channel.SegmentImage:
-		return a.core.SendImageURL(ctx, target, address)
 	case channel.SegmentFile:
 		return a.core.SendFile(ctx, target, segment.Media.Name, address)
 	case channel.SegmentVoice:
@@ -351,7 +413,7 @@ func (a *Adapter) Run(ctx context.Context, sink channel.EventSink) error {
 	var mu sync.Mutex
 	var sinkErr error
 	err := a.core.StreamMessages(runCtx, func(incoming core.Incoming) {
-		event, ok := Translate(incoming, account)
+		event, ok := a.translate(runCtx, incoming, account)
 		if !ok {
 			return
 		}
@@ -456,6 +518,19 @@ func statusReason(reason string) string {
 // Translate is exported for contract tests and future adapters that reuse the
 // same WeChat message shape. It skips read receipts that are not messages.
 func Translate(incoming core.Incoming, account core.Account) (channel.Event, bool) {
+	return translateMessage(context.Background(), nil, nil, incoming, account)
+}
+
+// translate runs the full inbound pipeline, including staging image and voice
+// bytes into the host media store.
+func (a *Adapter) translate(ctx context.Context, incoming core.Incoming, account core.Account) (channel.Event, bool) {
+	if a == nil {
+		return translateMessage(ctx, nil, nil, incoming, account)
+	}
+	return translateMessage(ctx, a.core, a.blobs, incoming, account)
+}
+
+func translateMessage(ctx context.Context, client *core.Client, blobs channel.BlobStore, incoming core.Incoming, account core.Account) (channel.Event, bool) {
 	if strings.TrimSpace(incoming.MessageType) == "51" {
 		return channel.Event{}, false
 	}
@@ -470,7 +545,60 @@ func Translate(incoming core.Incoming, account core.Account) (channel.Event, boo
 		sum := sha256.Sum256([]byte(incoming.SenderID + "\x00" + incoming.Body + "\x00" + incoming.RawJSON + "\x00" + incoming.Timestamp.String()))
 		messageID = hex.EncodeToString(sum[:12])
 	}
-	ref := channel.MessageRef{ChannelID: DefaultChannel, ID: messageID}
+	restore, _ := json.Marshal(wireMessageRef{
+		Key: incoming.CoreKey, ID: incoming.CoreID, NewID: incoming.CoreNewID,
+	})
+	ref := channel.MessageRef{ChannelID: DefaultChannel, ID: messageID, RestoreData: restore}
+	kind := channel.MessageKindChat
+	switch strings.TrimSpace(incoming.MessageType) {
+	case "10000", "10002", "37", "50":
+		kind = channel.MessageKindSystem
+	}
+
+	// The adapter owns parsing of the platform payload. The engine receives a
+	// scrubbed body and neutral segments; raw XML stays in Passthrough.
+	description := media.Describe(incoming.MessageType, incoming.Body, incoming.RawJSON)
+	body := strings.TrimSpace(description.Body)
+	if body == "" && description.Kind == media.KindText {
+		body = strings.TrimSpace(incoming.Body)
+	}
+	segments := make([]channel.Segment, 0, 2)
+	if body != "" {
+		segments = append(segments, channel.Segment{Type: channel.SegmentText, Text: body})
+	}
+	switch description.Kind {
+	case media.KindImage:
+		if segment := inboundImageSegment(ctx, client, blobs, incoming, description.Image); segment != nil {
+			segments = append(segments, *segment)
+		}
+	case media.KindVoice:
+		if segment := inboundVoiceSegment(ctx, client, blobs, incoming, description.Voice); segment != nil {
+			segments = append(segments, *segment)
+		}
+	}
+	if len(segments) == 0 && body != "" {
+		segments = append(segments, channel.Segment{Type: channel.SegmentText, Text: body})
+	}
+
+	message := &channel.Message{
+		Ref:          ref,
+		Kind:         kind,
+		MentionedBot: incoming.MentionedFor(account),
+		QuotedBot:    incoming.QuotedBotFor(account),
+		Segments:     segments,
+	}
+	if strings.TrimSpace(incoming.RawJSON) != "" {
+		message.Passthrough = &channel.Passthrough{
+			Format: "wechat.raw", Data: json.RawMessage(incoming.RawJSON),
+		}
+	}
+	if strings.TrimSpace(incoming.QuoteSenderID) != "" || strings.TrimSpace(incoming.QuoteText) != "" {
+		message.Quote = &channel.Quote{
+			Ref:    channel.MessageRef{ChannelID: DefaultChannel},
+			Sender: channel.Actor{ChannelID: DefaultChannel, ID: incoming.QuoteSenderID},
+			Text:   incoming.QuoteText,
+		}
+	}
 	event := channel.Event{
 		ID:           messageID,
 		ChannelID:    DefaultChannel,
@@ -478,20 +606,8 @@ func Translate(incoming core.Incoming, account core.Account) (channel.Event, boo
 		OccurredAt:   incoming.Timestamp,
 		Conversation: channel.Conversation{ChannelID: DefaultChannel, ID: conversationID, ChatType: chatType, Name: incoming.RoomName},
 		Sender:       channel.Actor{ChannelID: DefaultChannel, ID: incoming.SenderID, Name: incoming.SenderName},
-		Message: &channel.Message{
-			Ref:          ref,
-			MentionedBot: incoming.MentionedFor(account),
-			QuotedBot:    incoming.QuotedBotFor(account),
-			Segments:     []channel.Segment{{Type: channel.SegmentText, Text: incoming.Body}},
-			Native: &channel.NativeMessage{
-				Key: incoming.CoreKey, ID: incoming.CoreID, NewID: incoming.CoreNewID,
-				Type: incoming.MessageType, Raw: incoming.RawJSON,
-				ReceiverID: incoming.ReceiverID, ReceiverName: incoming.ReceiverName,
-				QuoteSenderID: incoming.QuoteSenderID, QuoteText: incoming.QuoteText,
-				RoomName: incoming.RoomName,
-			},
-		},
-		Raw: json.RawMessage(incoming.RawJSON),
+		Message:      message,
+		Raw:          json.RawMessage(incoming.RawJSON),
 	}
 	for _, mention := range incoming.Remind {
 		if strings.TrimSpace(mention) == "" {
@@ -502,6 +618,153 @@ func Translate(incoming core.Incoming, account core.Account) (channel.Event, boo
 		})
 	}
 	return event, true
+}
+
+// inboundImageSegment downloads one inbound image and stages it as a host blob.
+// When downloading is impossible it falls back to a public URL; when neither is
+// available the text placeholder is all the platform can expose.
+func inboundImageSegment(ctx context.Context, client *core.Client, blobs channel.BlobStore, incoming core.Incoming, image *media.Image) *channel.Segment {
+	if image == nil {
+		return nil
+	}
+	if image.ID == 0 {
+		image.ID, _ = strconv.ParseUint(strings.TrimSpace(incoming.CoreID), 10, 64)
+	}
+	if image.NewID == 0 {
+		image.NewID, _ = strconv.ParseUint(strings.TrimSpace(incoming.CoreNewID), 10, 64)
+	}
+	if strings.TrimSpace(image.Sender) == "" {
+		image.Sender = incoming.SenderID
+	}
+	result := &channel.Media{
+		Name:   "image",
+		MIME:   imageMIME(image),
+		Size:   int64(image.Size),
+		Width:  image.Width,
+		Height: image.Height,
+	}
+	if blobs != nil {
+		data, contentType, err := downloadImage(ctx, client, image)
+		if err == nil && len(data) > 0 {
+			if contentType == "" {
+				contentType = result.MIME
+			}
+			if blob, putErr := blobs.Put(ctx, data, channel.BlobMeta{Name: result.Name, MIME: contentType}); putErr == nil {
+				result.Source = channel.MediaSourceBlob
+				result.BlobID = blob.ID
+				result.MIME = blob.MIME
+				result.Size = blob.Size
+				return &channel.Segment{Type: channel.SegmentImage, Media: result}
+			}
+		}
+	}
+	if _, err := media.ValidateURL(image.URL); err == nil {
+		result.Source = channel.MediaSourceURL
+		result.URL = image.URL
+		return &channel.Segment{Type: channel.SegmentImage, Media: result}
+	}
+	return nil
+}
+
+func inboundVoiceSegment(ctx context.Context, client *core.Client, blobs channel.BlobStore, incoming core.Incoming, voice *media.VoiceMeta) *channel.Segment {
+	if voice == nil || voice.Length == 0 || blobs == nil || client == nil {
+		return nil
+	}
+	id, newID := voice.ID, voice.NewID
+	if id == 0 {
+		id, _ = strconv.ParseUint(strings.TrimSpace(incoming.CoreID), 10, 64)
+	}
+	if newID == 0 {
+		newID, _ = strconv.ParseUint(strings.TrimSpace(incoming.CoreNewID), 10, 64)
+	}
+	data, contentType, err := client.DownloadVoice(ctx, id, newID, voice.Length, "voice.silk")
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	blob, err := blobs.Put(ctx, data, channel.BlobMeta{Name: "voice.silk", MIME: contentType})
+	if err != nil {
+		return nil
+	}
+	return &channel.Segment{Type: channel.SegmentVoice, Media: &channel.Media{
+		Source:   channel.MediaSourceBlob,
+		BlobID:   blob.ID,
+		Name:     "voice.silk",
+		MIME:     blob.MIME,
+		Size:     blob.Size,
+		Duration: int(voice.DurationMS / 1000),
+		Format:   strconv.Itoa(voice.Format),
+	}}
+}
+
+func imageMIME(image *media.Image) string {
+	if image == nil {
+		return ""
+	}
+	if extension := strings.TrimPrefix(strings.ToLower(imageFormatSuffix(image)), "."); extension != "" {
+		if guessed := mime.TypeByExtension("." + extension); guessed != "" {
+			return guessed
+		}
+	}
+	return "image/jpeg"
+}
+
+func imageFormatSuffix(image *media.Image) string {
+	for _, raw := range []string{image.URL, image.ThumbURL} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if index := strings.Index(raw, "?"); index >= 0 {
+			raw = raw[:index]
+		}
+		if index := strings.LastIndex(raw, "."); index >= 0 {
+			return raw[index:]
+		}
+	}
+	return ""
+}
+
+// downloadImage tries every source Core can expose, in order: a public URL, a
+// 4.x CDN file id/key pair, then the message download endpoint.
+func downloadImage(ctx context.Context, client *core.Client, image *media.Image) ([]byte, string, error) {
+	var lastErr error
+	for _, address := range []string{image.URL, image.ThumbURL} {
+		if strings.TrimSpace(address) == "" {
+			continue
+		}
+		data, contentType, err := media.Fetch(ctx, address)
+		if err == nil && len(data) > 0 {
+			return data, contentType, nil
+		}
+		lastErr = err
+	}
+	if client == nil {
+		if lastErr != nil {
+			return nil, "", lastErr
+		}
+		return nil, "", errors.New("image has no downloadable source")
+	}
+	for _, pair := range [][2]string{{image.FileID, image.Key}, {image.ThumbFileID, image.ThumbKey}} {
+		if strings.TrimSpace(pair[0]) == "" || strings.TrimSpace(pair[1]) == "" {
+			continue
+		}
+		data, contentType, err := client.DownloadCDNImage(ctx, pair[0], pair[1])
+		if err == nil && len(data) > 0 {
+			return data, contentType, nil
+		}
+		lastErr = err
+	}
+	if image.ID != 0 || image.NewID != 0 {
+		data, err := client.DownloadImage(ctx, image.ID, image.NewID, image.Sender, image.Size)
+		if err == nil && len(data) > 0 {
+			return data, http.DetectContentType(data), nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = errors.New("image has no downloadable source")
+	}
+	return nil, "", lastErr
 }
 
 func firstNonEmpty(values ...string) string {
@@ -518,10 +781,15 @@ func firstNonEmpty(values ...string) string {
 // RestoreData.
 func (a *Adapter) ReplyReference(message channel.Message) *channel.Outbound {
 	refer := core.QuoteRefer{Type: 1}
-	if message.Native != nil {
-		refer.NewID, _ = strconv.ParseUint(message.Native.NewID, 10, 64)
-		refer.FromUser = message.Native.QuoteSenderID
-		refer.Content = message.Native.QuoteText
+	if message.Quote != nil {
+		refer.FromUser = message.Quote.Sender.ID
+		refer.Content = message.Quote.Text
+	}
+	if len(message.Ref.RestoreData) > 0 {
+		var wire wireMessageRef
+		if json.Unmarshal(message.Ref.RestoreData, &wire) == nil {
+			refer.NewID, _ = strconv.ParseUint(firstNonEmpty(wire.NewID, wire.ID, wire.Key), 10, 64)
+		}
 	}
 	if refer.NewID == 0 {
 		refer.NewID, _ = strconv.ParseUint(message.Ref.ID, 10, 64)
@@ -593,6 +861,12 @@ func receiptID(receipt core.Receipt) string {
 		return "client:" + receipt.ClientID
 	}
 	return ""
+}
+
+type wireMessageRef struct {
+	Key   string `json:"key,omitempty"`
+	ID    string `json:"id,omitempty"`
+	NewID string `json:"new_id,omitempty"`
 }
 
 type receiptReference struct {

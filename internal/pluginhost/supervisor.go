@@ -46,7 +46,6 @@ type Supervisor struct {
 	instances map[string]*instance
 	capOwners map[string][]string
 	quotes    *channelops.QuoteGate
-	remote    RemoteRunner
 	closed    bool
 }
 
@@ -135,9 +134,6 @@ func (s *Supervisor) startPluginLocked(ctx context.Context, inst *instance) erro
 	if !record.Enabled {
 		return nil
 	}
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-		return fmt.Errorf("plugin %s is attached to a development host; stop the dev host before starting it locally", id)
-	}
 	return s.startInstance(ctx, inst)
 }
 
@@ -188,9 +184,6 @@ func (s *Supervisor) Uninstall(ctx context.Context, id string) error {
 	if record.Builtin {
 		return errors.New("内置插件不能卸载，可停用或还原内置版本")
 	}
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-		return fmt.Errorf("插件 %s 正连接到开发桥，请先停止 devhost", id)
-	}
 	inst, unlock := s.lockInstance(record)
 	defer unlock()
 	s.stopInstance(ctx, inst, true)
@@ -219,11 +212,6 @@ func (s *Supervisor) SetEnabled(ctx context.Context, id string, enabled bool) er
 	}
 	inst, unlock := s.lockInstance(record)
 	defer unlock()
-	if enabled {
-		if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-			return fmt.Errorf("plugin %s is attached to a development host; stop the dev host before enabling it locally", id)
-		}
-	}
 	if err := s.store.UpdatePluginEnabled(ctx, id, enabled); err != nil {
 		return err
 	}
@@ -245,11 +233,6 @@ func (s *Supervisor) UpdateSettings(ctx context.Context, id string, sortOrder, t
 	}
 	inst, unlock := s.lockInstance(record)
 	defer unlock()
-	if enabled && !record.Enabled {
-		if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-			return fmt.Errorf("plugin %s is attached to a development host; stop the dev host before enabling it locally", id)
-		}
-	}
 	if err := s.store.UpdatePluginSettings(ctx, id, sortOrder, timeout, concurrency, enabled); err != nil {
 		return err
 	}
@@ -285,12 +268,6 @@ func (s *Supervisor) CallAdmin(ctx context.Context, pluginID string, request plu
 }
 
 func (s *Supervisor) callCapability(ctx context.Context, pluginID string, request pluginabi.CapabilityRequest, observe bool) (pluginabi.CapabilityResult, error) {
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(pluginID) {
-		started := time.Now()
-		result, err := remote.InvokeCapability(ctx, pluginID, request, s.remoteTimeout(ctx, pluginID, request))
-		s.recordCall(ctx, pluginID, request.Name, "", "", err, started)
-		return result, err
-	}
 	inst := s.lookup(pluginID)
 	if inst == nil {
 		return pluginabi.CapabilityResult{}, pluginabi.NewError(pluginabi.CategoryNotFound, "capability.call", "plugin is not running")
@@ -362,12 +339,6 @@ func (s *Supervisor) CallFrom(ctx context.Context, pluginID string, request plug
 }
 
 func (s *Supervisor) CallCommand(ctx context.Context, pluginID string, invocation pluginabi.Invocation) error {
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(pluginID) {
-		started := time.Now()
-		err := remote.InvokeCommand(ctx, pluginID, invocation, s.remoteTimeout(ctx, pluginID, pluginabi.CapabilityRequest{Name: "command"}))
-		s.recordCall(ctx, pluginID, "command", "", "", err, started)
-		return err
-	}
 	inst := s.lookup(pluginID)
 	if inst == nil {
 		return pluginabi.NewError(pluginabi.CategoryNotFound, "command.call", "plugin is not running")

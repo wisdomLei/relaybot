@@ -92,7 +92,7 @@ func TestResolverBackfillsGroupNamesAndMembers(t *testing.T) {
 		},
 	})
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "m1", ConversationID: "123@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "m1", ConversationID: "123@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "123@chatroom", SenderID: "wxid_a", Direction: domain.DirectionInbound,
 		MessageType: "text", Body: "hi", Timestamp: time.Now(),
 	}); err != nil {

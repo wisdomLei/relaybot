@@ -47,12 +47,6 @@ type adminCaller interface {
 	CallAdmin(context.Context, string, pluginabi.CapabilityRequest) (pluginabi.CapabilityResult, error)
 }
 
-// devSessions is the optional development-bridge surface used by the panel.
-// The concrete implementation lives in the plugin runtime adapter.
-type devSessions interface {
-	Snapshot() []pluginabi.DevSession
-}
-
 // AdapterPage is an adapter-owned admin page. The panel only authenticates it
 // and links to it; login, QR and logout flows stay inside the adapter.
 type AdapterPage struct {
@@ -68,11 +62,6 @@ type Server struct {
 	admin   adminCaller
 	logger  *slog.Logger
 	pages   *template.Template
-
-	devSessions  devSessions
-	devToken     string
-	devAddr      string
-	devAllowlist []string
 
 	names        nameRefresher
 	dir          directory.Resolver
@@ -142,15 +131,6 @@ func New(cfg config.Config, st *store.Store, supervisor *pluginhost.Supervisor, 
 		return nil, err
 	}
 	return server, nil
-}
-
-// SetDevBridge injects the optional development bridge. It is nil-safe so the
-// panel works when RELAYBOT_DEV_BRIDGE is disabled.
-func (s *Server) SetDevBridge(registry devSessions, token, addr string, allowlist []string) {
-	s.devSessions = registry
-	s.devToken = token
-	s.devAddr = addr
-	s.devAllowlist = append([]string(nil), allowlist...)
 }
 
 // SetNameResolver injects the optional background name resolver. It is
@@ -226,8 +206,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /permissions/no-mention", s.auth(s.handlePermissionNoMention))
 	mux.HandleFunc("POST /permissions/names", s.auth(s.handlePermissionNames))
 	mux.HandleFunc("GET /api/logs/tail", s.auth(s.handleLogsTail))
-	mux.HandleFunc("GET /devbridge", s.auth(s.handleDevBridge))
-	mux.HandleFunc("GET /api/devbridge/status", s.auth(s.handleDevBridgeStatus))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatusAPI))
 	mux.HandleFunc("GET /favicon.svg", handleFavicon)
 	mux.HandleFunc("GET /favicon.ico", handleFavicon)
@@ -402,12 +380,6 @@ type pageData struct {
 	DataResult          *store.QueryResult
 	DataError           string
 
-	DevEnabled   bool
-	DevAddr      string
-	DevToken     string
-	DevAllowlist string
-	DevSessions  []devSessionView
-
 	Console consoleView
 }
 
@@ -415,7 +387,7 @@ func (s *Server) baseData(r *http.Request, session store.AdminSession, title str
 	return pageData{
 		Title: title, Actor: session.Actor, CSRF: session.CSRF, Nav: navKey(r.URL.Path),
 		Message: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("err"),
-		Version: "1.3.4", AdapterPages: s.adapterPageViews(),
+		Version: "0.1.0", AdapterPages: s.adapterPageViews(),
 	}
 }
 

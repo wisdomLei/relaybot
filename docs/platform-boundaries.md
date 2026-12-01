@@ -1,10 +1,9 @@
 # 平台层与适配器的边界
 
-平台层（engine、web、hostcmd、pluginhost、store、config 等 `internal/` 包）
+平台层（engine、web、hostcmd、pluginhost、store、blobstore、config 等 `internal/` 包）
 不 import 任何 `adapters/` 包。组装根是例外：`cmd/relaybot` 负责 new 出微信
-适配器和插件运行时、把实现注入平台，并管理进程生命周期；`cmd/relaybot-devhost`
-是开发机侧入口，只 import 插件运行时的开发宿主。新增或移除渠道时，只有组装根
-和适配器目录需要改。
+适配器、媒体目录和插件运行时、把实现注入平台，并管理进程生命周期。新增或移除
+渠道时，只有组装根和适配器目录需要改。
 
 ## 依赖方向
 
@@ -12,13 +11,14 @@
 adapters/wechat ──实现──▶ internal/directory.IDPolicy
                 ──实现──▶ internal/channelops.Backend
                 ──实现──▶ channel.Adapter
+                ──使用──▶ channel.BlobStore（入站落盘、出站读 blob）
                 ──持有──▶ 自己的管理页（Core 进程、登录、扫码）
 
 adapters/golemplugin ──实现──▶ internal/pluginhost.Runtime / Client
-                     ──持有──▶ Golem SDK 客户端、反向 Host 服务、开发桥
+                     ──持有──▶ Golem SDK 客户端、反向 Host 服务
                      ──互转──▶ internal/pluginabi（平台自有 ABI 模型）
 
-cmd/relaybot ──注入实现──▶ engine / web / supervisor / devbridge
+cmd/relaybot ──注入实现──▶ engine / web / supervisor / blobstore / extserver
              ──挂载管理页──▶ web.MountAdapterPage
 ```
 
@@ -54,8 +54,8 @@ cmd/relaybot ──注入实现──▶ engine / web / supervisor / devbridge
 - `internal/pluginabi` 是平台自有的模型（错误、描述、命令树、能力、调用消息），
   engine、router、store、web、pluginhost 只依赖它。
 - `adapters/golemplugin` 是唯一持有 SDK 的包：它实现
-  `pluginhost.Runtime`，用 SDK 启动子进程、提供反向 Host 能力、转换描述与错误，
-  并包含开发桥（`devbridge`）和开发机宿主（`devhost`）。
+  `pluginhost.Runtime`，用 SDK 启动子进程、提供反向 Host 能力、转换描述与错误。
+  开发桥和开发机宿主已删除。
 - `hostcap` 也移入 `adapters/golemplugin/hostcap`，发消息仍经
   `channelops.Backend` 交给渠道适配器（当前是微信 Core）。
 
@@ -65,16 +65,16 @@ cmd/relaybot ──注入实现──▶ engine / web / supervisor / devbridge
 
 ## 仍存在的耦合
 
-以下不是“平台 import 适配器”，但仍是微信形状的历史包袱，按优先级处理：
+以下不是“平台 import 适配器”，但仍是历史兼容项：
 
-1. **数据列命名。** `domain.Message` 与 SQLite 的 `core_key`、`core_id`、
-   `core_new_id` 仍用 “Core” 命名，语义上是“平台外部消息 ID”。重命名需要
-   数据库迁移，属于独立任务。
-2. **内建插件。** `plugins/archive` 直接 import `adapters/wechat/media`。
-   插件不在平台层规则内，但适配器迁出仓库时这个插件也要迁出或改用平台提供
-   的媒体接口。
-3. **兼容性设置键。** 平台仍读取旧的 `owner_wxid` 作为 `owner_ids` 的
+1. **兼容性设置键。** 平台仍读取旧的 `owner_wxid` 作为 `owner_ids` 的
    回退；这是数据兼容，不是包依赖。
+2. **旧插件 ABI。** 插件进程仍然按 Golem SDK 的 go-plugin ABI 运行；插件看到
+   的下载接口仍带平台透传字段，由 `adapters/golemplugin/hostcap` 转交给
+   `channelops.Backend`。迁移到扩展协议的 `invoke`/`calls` 后才能收口。
+
+数据列和媒体接口已经中立化：消息表使用 `channel_id`/`external_id`，入站媒体
+通过 `channel.BlobStore` 落盘，`plugins/archive` 不再 import 微信适配器。
 
 ## 校验
 

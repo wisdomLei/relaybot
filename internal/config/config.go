@@ -20,9 +20,6 @@ type Config struct {
 	SecretsDir          string
 	LogDir              string
 	SetupTokenPath      string
-	DevTokenPath        string
-	DevBridgeAddr       string
-	DevPluginsAllowlist []string
 	ExtListenAddr       string
 	ExtTokenPath        string
 	ExtRemoteAllowlist  []string
@@ -70,9 +67,6 @@ func Load() (Config, error) {
 		SecretsDir:          filepath.Join(dataDir, "secrets"),
 		LogDir:              logDir,
 		SetupTokenPath:      filepath.Join(dataDir, "setup-token.txt"),
-		DevTokenPath:        filepath.Join(dataDir, "secrets", "dev-bridge.token"),
-		DevBridgeAddr:       envString("RELAYBOT_DEV_BRIDGE", ""),
-		DevPluginsAllowlist: splitList(os.Getenv("RELAYBOT_DEV_PLUGINS")),
 		ExtListenAddr:       envString("RELAYBOT_EXT_LISTEN", ""),
 		ExtTokenPath:        filepath.Join(dataDir, "secrets", "extension.token"),
 		ExtRemoteAllowlist:  splitList(os.Getenv("RELAYBOT_EXT_ALLOWLIST")),
@@ -88,11 +82,6 @@ func Load() (Config, error) {
 	}
 	if err := ValidateLoopbackAddress("RELAYBOT_LISTEN", cfg.ListenAddr); err != nil {
 		return Config{}, err
-	}
-	if cfg.DevBridgeAddr != "" {
-		if err := ValidateLoopbackAddress("RELAYBOT_DEV_BRIDGE", cfg.DevBridgeAddr); err != nil {
-			return Config{}, err
-		}
 	}
 	if cfg.ExtListenAddr != "" {
 		if err := ValidateLoopbackAddress("RELAYBOT_EXT_LISTEN", cfg.ExtListenAddr); err != nil {

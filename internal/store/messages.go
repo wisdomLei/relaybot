@@ -15,19 +15,23 @@ import (
 )
 
 func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64, bool, error) {
-	message.CoreKey = strings.TrimSpace(message.CoreKey)
-	message.CoreID = strings.TrimSpace(message.CoreID)
-	message.CoreNewID = strings.TrimSpace(message.CoreNewID)
-	// Core reports id=0 for a sent message. Zero is not an identity: keeping it
-	// would make every later row collide with the first id=0 message.
-	if message.CoreID == "0" {
-		message.CoreID = ""
+	message.ChannelID = strings.TrimSpace(message.ChannelID)
+	message.ExternalID = strings.TrimSpace(message.ExternalID)
+	message.EventID = strings.TrimSpace(message.EventID)
+	// An adapter may report id=0 for a sent message. Zero is not an identity:
+	// keeping it would make every later row collide with the first id=0
+	// message.
+	if message.ExternalID == "0" {
+		message.ExternalID = ""
 	}
-	if message.CoreNewID == "0" {
-		message.CoreNewID = ""
+	if message.ExternalID == "" {
+		message.ExternalID = message.EventID
 	}
-	if message.CoreKey == "" && message.CoreID == "" && message.CoreNewID == "" {
-		return 0, false, errors.New("core message identity is empty")
+	if message.ExternalID == "" {
+		return 0, false, errors.New("message identity is empty")
+	}
+	if message.ChannelID == "" {
+		message.ChannelID = "unknown"
 	}
 	if message.Timestamp.IsZero() {
 		message.Timestamp = time.Now()
@@ -40,6 +44,9 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 	}
 	if message.ChatType == "" {
 		message.ChatType = domain.ChatPrivate
+	}
+	if message.Kind == "" {
+		message.Kind = "chat"
 	}
 	if message.MessageType == "" {
 		message.MessageType = "text"
@@ -118,16 +125,18 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 	}
 	result, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO messages(
-			core_key, core_id, core_new_id, conversation_id, chat_type, room_id,
-			sender_id, sender_name, direction, message_type, body, ai_text, raw_json,
-			timestamp, mentioned, quoted_bot, quote_target, send_result,
+			channel_id, external_id, event_id, conversation_id, chat_type, room_id,
+			sender_id, sender_name, direction, kind, message_type, body, ai_text,
+			segments_json, passthrough_json, reply_to_id,
+			timestamp, mentioned, quoted_bot, quote_sender, quote_text, send_result,
 			ignored, ignore_reason, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		message.CoreKey, message.CoreID, message.CoreNewID, message.ConversationID,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		message.ChannelID, message.ExternalID, message.EventID, message.ConversationID,
 		message.ChatType, message.RoomID, message.SenderID, message.SenderName,
-		message.Direction, message.MessageType, message.Body, message.AIText, message.RawJSON,
+		message.Direction, message.Kind, message.MessageType, message.Body, message.AIText,
+		message.SegmentsJSON, message.PassthroughJSON, message.ReplyToID,
 		formatTime(message.Timestamp), boolInt(message.Mentioned), boolInt(message.QuotedBot),
-		message.QuoteTarget, message.SendResult, boolInt(message.Ignored),
+		message.QuoteSender, message.QuoteText, message.SendResult, boolInt(message.Ignored),
 		message.IgnoreReason, formatTime(message.CreatedAt))
 	if err != nil {
 		return 0, false, fmt.Errorf("save message: %w", err)
@@ -139,14 +148,14 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 	if affected == 0 {
 		var id int64
 		if err := tx.QueryRowContext(ctx, `SELECT id FROM messages WHERE
-			(core_key<>'' AND core_key=?) OR (core_id<>'' AND core_id=?) OR
-			(core_new_id<>'' AND core_new_id=?) LIMIT 1`,
-			message.CoreKey, message.CoreID, message.CoreNewID).Scan(&id); err != nil {
+			channel_id=? AND external_id=? LIMIT 1`,
+			message.ChannelID, message.ExternalID).Scan(&id); err != nil {
 			return 0, false, err
 		}
 		if message.AIText != "" {
 			// A row saved before the ai_text migration can be re-delivered by
-			// Core. Fill the readable form without touching any other field.
+			// the adapter. Fill the readable form without touching any other
+			// field.
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE messages SET ai_text=? WHERE id=? AND ai_text=''`,
 				message.AIText, id); err != nil {
@@ -166,36 +175,6 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 		return 0, false, err
 	}
 	return id, true, nil
-}
-
-// MessageByCoreRef finds a stored message by one of Core's identities (core key,
-// old id, or new id) inside a conversation. It is used to expand a quoted merged
-// record: WeChat's <refermsg> copy only keeps the title and a preview, while the
-// row stored when the record arrived still has the full <recorditem>.
-func (s *Store) MessageByCoreRef(ctx context.Context, conversationID, ref string) (domain.Message, bool, error) {
-	ref = strings.TrimSpace(ref)
-	if strings.TrimSpace(conversationID) == "" || ref == "" {
-		return domain.Message{}, false, nil
-	}
-	var message domain.Message
-	err := s.db.QueryRowContext(ctx, `
-		SELECT message_type, body, ai_text, raw_json
-		FROM messages
-		WHERE conversation_id=? AND (
-			(core_key<>'' AND core_key=?) OR
-			(core_id<>'' AND core_id=?) OR
-			(core_new_id<>'' AND core_new_id=?))
-		ORDER BY id DESC LIMIT 1`,
-		conversationID, ref, ref, ref).
-		Scan(&message.MessageType, &message.Body, &message.AIText, &message.RawJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return domain.Message{}, false, nil
-	}
-	if err != nil {
-		return domain.Message{}, false, err
-	}
-	message.ConversationID = conversationID
-	return message, true, nil
 }
 
 func (s *Store) MarkIgnored(ctx context.Context, id int64, reason string) error {
@@ -233,7 +212,7 @@ func (s *Store) recentContext(ctx context.Context, conversationID string, limit 
 		       CASE WHEN ai_text<>'' THEN ai_text WHEN message_type='text' THEN body ELSE '' END,
 		       message_type, timestamp
 		FROM messages
-		WHERE conversation_id=? AND message_type<>'51'`
+		WHERE conversation_id=?`
 	args := []any{conversationID}
 	if beforeID > 0 {
 		query += " AND id < ?"
@@ -285,12 +264,14 @@ func (s *Store) ListMessagesAscending(ctx context.Context, filter domain.Message
 		offset = 0
 	}
 	query := `
-		SELECT m.id, m.core_key, m.core_id, m.core_new_id, m.conversation_id, m.chat_type, m.room_id,
+		SELECT m.id, m.channel_id, m.external_id, m.event_id, m.conversation_id, m.chat_type, m.room_id,
 		       m.sender_id,
 		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
 		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
-		       m.direction, m.message_type, m.body, m.ai_text, m.raw_json, m.timestamp,
-		       m.mentioned, m.quoted_bot, m.quote_target, m.send_result, m.ignored, m.ignore_reason, m.created_at,
+		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
+		       m.passthrough_json, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.send_result,
+		       m.ignored, m.ignore_reason, m.created_at,
 		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
 		                NULLIF(gc.display_name,''), '') AS conversation_name
 		FROM messages m
@@ -325,12 +306,14 @@ func (s *Store) SearchMessages(ctx context.Context, filter domain.MessageFilter)
 		offset = 0
 	}
 	query := `
-		SELECT m.id, m.core_key, m.core_id, m.core_new_id, m.conversation_id, m.chat_type, m.room_id,
+		SELECT m.id, m.channel_id, m.external_id, m.event_id, m.conversation_id, m.chat_type, m.room_id,
 		       m.sender_id,
 		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
 		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
-		       m.direction, m.message_type, m.body, m.ai_text, m.raw_json, m.timestamp,
-		       m.mentioned, m.quoted_bot, m.quote_target, m.send_result, m.ignored, m.ignore_reason, m.created_at,
+		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
+		       m.passthrough_json, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.send_result,
+		       m.ignored, m.ignore_reason, m.created_at,
 		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
 		                NULLIF(gc.display_name,''), '') AS conversation_name
 		FROM messages m
@@ -414,6 +397,10 @@ func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilt
 func messageWhere(filter domain.MessageFilter) (string, []any) {
 	conditions := []string{"1=1"}
 	args := make([]any, 0, 8)
+	if filter.ChannelID != "" {
+		conditions = append(conditions, "m.channel_id = ?")
+		args = append(args, filter.ChannelID)
+	}
 	if filter.ConversationID != "" {
 		// The filter box accepts both a raw conversation ID and a display name.
 		conditions = append(conditions, `(m.conversation_id = ? OR COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''), NULLIF(gc.display_name,''), '') LIKE ? ESCAPE '\')`)
@@ -557,10 +544,11 @@ func scanMessage(rows *sql.Rows) (domain.Message, error) {
 	var timestamp, createdAt string
 	var mentioned, quotedBot, ignored int
 	err := rows.Scan(
-		&item.ID, &item.CoreKey, &item.CoreID, &item.CoreNewID, &item.ConversationID,
+		&item.ID, &item.ChannelID, &item.ExternalID, &item.EventID, &item.ConversationID,
 		&item.ChatType, &item.RoomID, &item.SenderID, &item.SenderName, &item.Direction,
-		&item.MessageType, &item.Body, &item.AIText, &item.RawJSON, &timestamp, &mentioned,
-		&quotedBot, &item.QuoteTarget, &item.SendResult, &ignored,
+		&item.Kind, &item.MessageType, &item.Body, &item.AIText, &item.SegmentsJSON,
+		&item.PassthroughJSON, &item.ReplyToID, &timestamp, &mentioned,
+		&quotedBot, &item.QuoteSender, &item.QuoteText, &item.SendResult, &ignored,
 		&item.IgnoreReason, &createdAt, &item.ConversationName,
 	)
 	if err != nil {

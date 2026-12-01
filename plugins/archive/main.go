@@ -18,8 +18,8 @@ import (
 	sdkmessage "github.com/golemwx/sdk/message"
 	"github.com/golemwx/sdk/plugin"
 
+	"relaybot/channel"
 	"relaybot/internal/domain"
-	"relaybot/adapters/wechat/media"
 )
 
 const (
@@ -198,7 +198,7 @@ func (a *Archive) queryHistory(ctx context.Context, store *Store, request domain
 
 func (a *Archive) downloadQuoted(ctx context.Context, raw json.RawMessage) ([]byte, error) {
 	if len(raw) == 0 {
-		return nil, media.ErrNoQuote
+		return nil, channel.ErrNoQuote
 	}
 	if a.Host == nil || a.Host.Messages == nil {
 		return nil, errors.New("宿主不支持图片下载")

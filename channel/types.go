@@ -34,6 +34,9 @@ var (
 	ErrRateLimited    = errors.New("channel rate limited")
 	ErrUnavailable    = errors.New("channel unavailable")
 	ErrOutcomeUnknown = errors.New("channel send outcome unknown")
+	// ErrNoQuote means a caller expected quoted content and the message has
+	// none. Plugins use it as a neutral "nothing to download" signal.
+	ErrNoQuote = errors.New("message has no quoted content")
 )
 
 type Account struct {
@@ -158,33 +161,33 @@ type Event struct {
 	Raw          json.RawMessage
 }
 
+// MessageKind is the adapter-decided role of a message. The host never parses
+// platform type codes to infer it.
+type MessageKind string
+
+const (
+	MessageKindChat   MessageKind = "chat"
+	MessageKindSystem MessageKind = "system"
+	MessageKindNotice MessageKind = "notice"
+)
+
+// Quote is the adapter-provided preview of the message being replied to.
+type Quote struct {
+	Ref    MessageRef
+	Sender Actor
+	Text   string
+}
+
 type Message struct {
 	Ref          MessageRef
+	Kind         MessageKind
 	Segments     []Segment
 	Mentions     []Actor
 	MentionedBot bool
 	QuotedBot    bool
 	ReplyTo      *MessageRef
+	Quote        *Quote
 	Passthrough  *Passthrough
-	// Native is transitional adapter metadata needed by the existing WeChat
-	// media pipeline. Generic business code must not interpret it; it is
-	// removed once media resolution moves into the adapter.
-	Native *NativeMessage
-}
-
-// NativeMessage is deliberately limited to fields the current engine still
-// consumes. It is removed once media and quote handling move into the adapter.
-type NativeMessage struct {
-	Key           string
-	ID            string
-	NewID         string
-	Type          string
-	Raw           string
-	ReceiverID    string
-	ReceiverName  string
-	QuoteSenderID string
-	QuoteText     string
-	RoomName      string
 }
 
 // PlainText joins every text segment. Rich replies persist this as the message

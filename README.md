@@ -6,7 +6,7 @@ RelayBot 是一个多渠道 IM 机器人框架。宿主负责管理渠道适配�
 进程接入，微信是第一个适配器。
 
 当前接入的第一个平台是微信（通过 Golem Core）。平台相关内容集中在
-`adapters/wechat`，上层业务只依赖 `internal/channel` 里的统一模型，
+`adapters/wechat`，上层业务只依赖 `channel` 包里的统一模型，
 因此后续接入其他 IM 时不需要改路由、存储和插件协议。
 
 AI 与记忆**不再是宿主功能**。宿主里没有模型调用、没有人格、没有记忆库；这些能力
@@ -32,10 +32,11 @@ Core 与插件都是子进程：插件崩溃或重载不会导致宿主或 Core 
         ├── 管理面板、/healthz、/readyz、/data
         ├── 消息引擎：事件 → 入库 → 路由（宿主命令 → 插件命令 → 关键字）→ 发送
         ├── ChannelHub：按 ChannelID 分发出站、统一校验
-        ├── 微信适配器
+        ├── 微信适配器（可选）
         │     └── Golem Core 子进程  127.0.0.1:18080（仅回环，SSE 推送）
+        ├── 扩展适配器入口  RELAYBOT_EXT_LISTEN（可选的独立进程）
         ├── SQLite  data/relaybot.db
-        ├── 开发桥  127.0.0.1:18081（仅回环，HTTP + SSE）
+        ├── 媒体目录  data/media（blob 暂存与永久媒体）
         └── 插件监管器
               ├── echo.exe（关键字/命令示例）
               └── archive.exe（史官：群聊图片档案）
@@ -55,13 +56,13 @@ Core 与插件都是子进程：插件崩溃或重载不会导致宿主或 Core 
 ```text
 relaybot\
   cmd\relaybot\              宿主入口（组装根）
-  cmd\relaybot-devhost\      开发机侧开发宿主（不进入发布包）
-  internal\channel\          平台无关的统一模型与能力矩阵
+  channel\                   平台无关的统一模型、能力矩阵与 blob 接口
   internal\channelhub\       渠道注册表：出站校验与分发
   internal\engine\           事件消费、入库、路由、发送
   internal\router\           关键词/命令/唤醒匹配（纯函数）
   internal\domain\           持久化与插件协议类型
   internal\store\            SQLite 读写（消息、会话、插件、ACL、审计）
+  internal\blobstore\        媒体目录：暂存 blob、永久 blob 与过期清理
   internal\perm\             角色层级与授权
   internal\hostcmd\          宿主 /relaybot 命令
   internal\pluginhost\       插件监管、安装/覆盖/回滚、路由加载
@@ -69,10 +70,8 @@ relaybot\
   internal\pluginabi\        平台自有的旧插件 ABI 模型（错误、描述、命令、调用）
   internal\web\              管理面板（页面、API、模板、前端资源）
   internal\config|logging|process|security\   基础设施
-  adapters\golemplugin\      旧 Go 插件 ABI 适配器（SDK 客户端、宿主能力、开发桥）
+  adapters\golemplugin\      旧 Go 插件 ABI 适配器（SDK 客户端、宿主能力）
   adapters\golemplugin\hostcap\    插件侧 SDK 能力的宿主实现
-  adapters\golemplugin\devbridge\  服务器侧开发桥
-  adapters\golemplugin\devhost\    开发机侧开发宿主与桥客户端
   adapters\wechat\           微信适配器（Golem Core）
   adapters\wechat\core\      Golem Core HTTP 客户端
   adapters\wechat\coremgr\   Core 子进程管理（回环配置、Job Object、重启）
@@ -120,10 +119,12 @@ Constraints}`：
 |---|---|---|
 | `Send` | `Text` / `Reply` | supported |
 | `Send` | `Mention` | conditional：仅群聊 |
-| `Send` | `Image` / `File` / `Voice` / `Video` | conditional：仅公网 URL |
+| `Send` | `Image` | supported：公网 URL 或宿主 blob |
+| `Send` | `File` / `Voice` / `Video` | conditional：仅公网 URL |
 | `Send` | `PassThrough` | unsupported |
 | `Receive` | `Text` / `Quote` / `Mention` | supported |
-| `Receive` | `Image` / `File` / `Voice` / `Video` | unsupported（暂由 `Native` 解析） |
+| `Receive` | `Image` / `Voice` | conditional：Core 可下载时落为宿主 blob |
+| `Receive` | `File` / `Video` | unsupported（Core 无稳定下载接口） |
 | `Session` | `RecallOwn` | supported |
 | `Manage` | `Invite` / `Remove` / `Announce` / `Rename` | conditional：群聊、需群主或管理员 |
 | `Manage` | `SetAdmin` / `RemoveAdmin` | conditional：群聊、需群主 |
@@ -155,9 +156,11 @@ Constraints}`：
 | `account.status` | 模型已定义，暂无适配器发送 |
 | `unknown` | 预留 |
 
-出站已迁移到 `Segments` 和 `Media`；入站消息里的 `Segments` 目前由微信适配器
-统一产出 `text` 段，图片、语音等仍以适配器私有的 `Native` 原始 JSON 保留，供媒体
-与引用处理使用，统一模型的媒体入站尚未落地。
+出站和入站都使用同一套 `Segments` 与 `Media`。适配器负责把平台媒体解析成
+`image`/`voice`/`file`/`video` 段；无法下载的平台结构留在适配器私有的
+`Passthrough` 中。宿主媒体目录（`data/media`）负责暂存和永久保存 blob：
+扩展适配器上传的临时 blob 会在消息入库前被提升为永久 blob，出站时适配器通过同一
+blob 接口读取字节。
 
 ### 接入新平台需要重新编译吗
 
@@ -181,21 +184,14 @@ messageEngine.SetEventSource(wechatAdapter)
 3. 如果该平台有新的发送形式，扩展 `channel.Capabilities` 与 Hub 校验，而不是在
    engine 里写平台分支。
 
-**当前限制：** 一个 `Engine` 实例只绑定一个 `ChannelID` 和一个事件源。接第二个
-平台时，要么为每个渠道各建一个 engine 实例，要么把 engine 的发送渠道改为随事件
-携带的 `Conversation.ChannelID`。后者更适合“多个平台同时在线”，是接 QQ 前要做的
-宿主改造。
+**多适配器：** 渠道注册表按 `ChannelID` 分发，出站校验和事件入库都不假设只有一个
+渠道。内置适配器通过 `EventSource` 推送事件；扩展适配器通过
+`RELAYBOT_EXT_LISTEN` 注册，并用 `POST /events` 提交统一事件。
 
-如果希望“不重编译就能加载新平台”，需要把适配器做成独立子进程并通过协议通信
-（类似插件或开发桥）。当前不这样做：适配器需要强类型、低延迟、与宿主同生命周期，
-编译期装配更简单也更可控。
-
-**过渡期与目标：** 上面描述的是当前的内置适配器形态。目标架构是“宿主 + 渠道适配器
-进程”：适配器按版本化协议（回环 HTTP + SSE + JSON）与宿主通信，管理员把适配器
-二进制放进数据目录后即可启用，不需要重编译或重启宿主。微信会作为第一个外部适配器
-迁出去；宿主本身只保留 `channel` 统一模型和渠道注册表。为此，平台无关的进程管理
-（Windows Job Object / Unix 进程组、进程身份识别）已经在 `internal/process` 里抽象好，
-宿主也支持在没有 Golem Core 的机器上启动。
+如果希望“不重编译就能加载新平台”，使用扩展适配器协议（回环 HTTP + SSE + JSON）
+即可。内置适配器仍编译进宿主，适合需要强类型、与宿主同生命周期或直接管理子进程的
+平台（例如微信的 Golem Core）。宿主本身只保留 `channel` 统一模型和渠道注册表；
+没有 Golem Core 的机器也能正常启动，只是不会安装微信渠道。
 
 ## 构建
 
@@ -214,12 +210,7 @@ make -f scripts/Makefile cross   # 交叉编译 windows/amd64、linux/amd64、da
 
 构建使用 `CGO_ENABLED=0`，产出宿主和两个内置插件。Golem Core 是微信渠道的可选
 依赖：构建脚本发现 Core 可执行文件时会复制到 `dist\core\golem-core.exe`，没有时
-只给出警告，宿主编译产物仍然可用（只是没有微信渠道）。开发机侧的
-`relaybot-devhost.exe` 需要单独构建，不会被打进发布包：
-
-```powershell
-go build -o .\bin\relaybot-devhost.exe .\cmd\relaybot-devhost
-```
+只给出警告，宿主编译产物仍然可用（此时不安装微信渠道，扩展适配器仍可注册）。
 
 > Core v1.0.0 启动时要访问 `https://ovvo.eu.org/version` 拉取客户端版本，并与微信
 > 服务器同步时间。完全离线、或到微信服务器不通的开发机会在启动阶段失败（日志为
@@ -273,8 +264,8 @@ cd .\dist
 | `RELAYBOT_PLUGIN_CONCURRENCY` | `4` | 单插件并发上限（1–16） |
 | `RELAYBOT_PLUGIN_TIMEOUT` | `15` | 插件调用超时秒数 |
 | `RELAYBOT_PLUGIN_IDLE_TIMEOUT` | `300` | 插件进程空闲多少秒后自动停止；下次调用时按需拉起，`0` 表示关闭 |
-| `RELAYBOT_DEV_BRIDGE` | 空 | 开发桥监听地址；非空时必须是回环地址，例如 `127.0.0.1:18081` |
-| `RELAYBOT_DEV_PLUGINS` | 空 | 允许接入开发桥的插件 ID，逗号分隔；空表示允许任意合法 ID |
+| `RELAYBOT_EXT_LISTEN` | 空 | 扩展适配器协议监听地址；空表示不启用，非空时必须是回环地址 |
+| `RELAYBOT_EXT_ALLOWLIST` | 空 | 允许非回环注册的扩展来源，逗号分隔；空表示只接受回环 |
 | `RELAYBOT_LOG_DIR` | `<根目录>\logs` | 日志目录覆盖，由部署环境注入 |
 
 根目录的判定：若当前目录是 `dist`，或当前目录没有 `go.mod` 且可执行文件
@@ -303,7 +294,7 @@ cd .\dist
 ### 控制台
 
 管理面板使用左侧导航，分为“运行（总览/插件/消息）”“配置（权限/设置）”
-“诊断（数据/开发桥）”；窄屏时导航折叠为顶部横向栏。右下角的 `log` 按钮随时打开
+“诊断（数据）”；窄屏时导航折叠为顶部横向栏。右下角的 `log` 按钮随时打开
 终端式运行日志浮层。
 
 - **插件页**：列出每个插件注册的斜杠命令（完整路径、别名和“管理员/所有人”作用域）
@@ -351,7 +342,7 @@ cd .\dist
 
 宿主保留命令根 `/relaybot`（别名 `/权限`），在插件路由之前拦截，因此**不需要 @ 机器人**，
 也不受插件群策略和 ACL 限制——群被停用后管理员仍能自救。插件命令根不能注册为
-`relaybot`/`权限`，插件启动或开发桥接入时会直接报命令冲突。
+`relaybot`/`权限`，插件启动时会直接报命令冲突。
 
 角色与作用域：
 
@@ -470,7 +461,7 @@ inherit` 删除默认行并恢复内置默认（启用 · 跟随会话）。
 - 目前实际使用的能力：`relaybot.keyword.invoke.v1`（关键字与斜杠命令）和
   `relaybot.plugin.admin.v1`（面板控制台）。
 - `relaybot.ai.decide.v1` 作为未来 AI 插件的协议名保留，宿主当前不调用它；声明该
-  能力的本地插件不会让宿主产生 AI 回复，开发桥也拒绝注册该能力。
+  能力的本地插件不会让宿主产生 AI 回复，宿主也不会注册该能力。
 - 插件可以在 `plugin.json` 里声明自绘工作台：
 
   ```json
@@ -526,57 +517,21 @@ inherit` 删除默认行并恢复内置默认（启用 · 跟随会话）。
   `blobs\` 保存规范化后的 PNG，`thumbs\` 保存控制台用的 JPEG 缩略图。记录只属于
   创建它的群聊，不会跨群查询。
 
-## 远程插件开发桥
+## 插件调试
 
-开发桥让插件不必先部署到服务器：插件进程跑在开发机上，通过一条 SSH 隧道连到
-服务器宿主的回环开发桥。服务器把关键词 capability 和斜杠命令推给开发机，插件
-回复仍由服务器的 Core 发出并正常落库。插件代码不需要为开发桥做任何修改。
-
-首期只转发 **关键词 capability**（`relaybot.keyword.invoke.v1`）和 **斜杠命令**。
-事件型插件（`OnEvent`）暂不接入；AI capability 也不允许通过开发桥注册。
-
-服务器侧：
-
-1. 设置 `RELAYBOT_DEV_BRIDGE=127.0.0.1:18081` 后重启宿主。
-2. 打开面板的“开发桥”页（`/devbridge`），确认状态为已启用并复制 token。
-3. 通过 SSH 隧道访问，不需要 `-R`，也不要改动反向代理或 DNS：
+开发桥已删除。插件调试直接在本机真实宿主里完成：用独立数据目录和回环端口启动
+`relaybot`，在控制台「插件」页安装或覆盖插件，观察宿主日志和插件工作台。插件回复
+仍走宿主当前安装的适配器（没有适配器时只做路由与落库，不会外发）。
 
 ```powershell
-ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 `
-  -L 18081:127.0.0.1:18081 relaybot@203.0.113.10
+$env:RELAYBOT_DATA_DIR = "$PWD\.dev-data"
+$env:RELAYBOT_LISTEN = "127.0.0.1:18090"
+$env:RELAYBOT_CORE_ADDR = "127.0.0.1:18091"
+go build -o .\dist-dev\relaybot-dev.exe .\cmd\relaybot
+.\dist-dev\relaybot-dev.exe
 ```
 
-开发机侧：
-
-```powershell
-go build -o .\dist-dev\echo\echo.exe .\plugins\echo
-Copy-Item .\plugins\echo\plugin.json .\dist-dev\echo\
-go build -o .\bin\relaybot-devhost.exe .\cmd\relaybot-devhost
-
-.\bin\relaybot-devhost.exe -server http://127.0.0.1:18081 `
-  -token-file .\dev-bridge.token -dir .\dist-dev\echo
-```
-
-`-token-file` 可以省略，此时依次读取 `RELAYBOT_DEV_TOKEN_FILE`、`.\dev-bridge.token`；
-也可以只设置环境变量 `RELAYBOT_DEV_TOKEN`。token 只通过 `Authorization: Bearer` 头
-发送，不会写入日志，也不会传给插件子进程。
-
-行为说明：
-
-- 同 ID 的服务器本地插件必须先在面板停用，否则注册返回 `plugin_running_locally`；
-  反向也会阻止在开发会话存在时启用同名本地插件，避免双份回复。
-- 同一插件 ID 再启动一个 devhost 会顶替旧会话，旧会话收到 `close(reason=replaced)`。
-- 停掉 devhost 或断开隧道后，远程路由立即消失，`/help` 中的对应命令也随之消失。
-- 插件进程崩溃时 devhost 退出并提示重新运行；首期不做自动重启。
-- 插件在开发机上的数据目录默认为 `.\relaybot-dev\plugins\<id>\data`，配置为
-  `.\relaybot-dev\plugins\<id>\config.toml`；可以用 `-data-dir` 改根目录。
-- 插件读取引用图片时，下载请求会转发到服务器宿主，走与正式插件相同的 Core CDN
-  解密路径；开发机不直接访问微信 CDN。
-- 宿主能力统一通过 `POST /host/invoke`（方法名 + 参数）转发，不为每个能力单独开
-  端点。宿主新增能力时只需在服务器侧接入 hostcap，开发机侧保持通用转发，不需要
-  再实现一份开发桥逻辑。
-- 开发桥只监听回环地址，HTTP handler 还会再次检查 `RemoteAddr`；不要把它暴露到
-  局域网或公网入口，token 是唯一信任边界。
+联调结束后删除 `.dev-data` 和 `dist-dev`；不要复用正式数据目录。
 
 ## 安全
 
@@ -612,26 +567,22 @@ go test ./...
 
 ## 已知限制与路线图
 
-- **适配器尚未外置**：微信目前仍是编译进宿主的适配器。下一步是定义适配器进程协议、
-  做渠道注册/安装页，并把微信迁成第一个外部适配器。
+- **微信适配器仍编译进宿主**：扩展适配器协议已经可用，但微信仍作为内置适配器运行，
+  因为它需要直接管理 Golem Core 子进程。后续可以把 Core 管理也移到外部适配器。
 - **macOS/Linux 仍是实验支持**：Unix 进程身份识别、进程组清理、非 Windows 可执行
   文件校验都已实现，三端交叉编译通过；但还没有在真实 macOS/Linux 机器上跑过完整
   回归和 Core/插件联调。
-- **单渠道绑定**：一个 engine 实例只对应一个 `ChannelID` 和一个事件源。接第二个
-  平台前要先决定是多实例还是按事件渠道路由。
 - **能力矩阵尚未下发给插件**：矩阵目前用于 Hub 的出站和群管理校验；engine 不会
   因为 `Reply` 不支持就把引用回复降级成普通文本，插件也读不到矩阵。真正的
   “按能力降级”需要在 engine 或插件请求上下文里补上矩阵。
-- **入站媒体未统一**：出站已使用 `Segment{Media}`；入站图片、语音等仍以 `Native`
-  原始 JSON 保留，媒体入站迁移尚未完成。
+- **微信文件/视频入站尚未下载**：Core 没有稳定的文件/视频下载接口；图片和语音已经
+  落为宿主 blob，文件/视频目前只保留可读占位文本。
 - **群管理尚未接到宿主命令**：模型、Hub 校验和微信适配器已经实现，但还没有
   `/relaybot` 管理命令、宿主角色校验、审计和插件授权层。
 - **旧插件 ABI 仍是 Golem SDK**：`adapters/golemplugin` 负责把它翻译成
   `internal/pluginabi`；平台核心已无 SDK 依赖，但插件进程本身仍按旧 ABI 运行。
   迁移目标是扩展协议的 `invoke`/`calls`，完成后再删除 `third_party/golem-sdk`。
 - 微信侧转发、撤回他人消息未实现；撤回只支持自己发出的消息。
-- 开发桥首期不转发事件：远程插件即使实现了 `OnEvent` 也收不到消息；关键词和
-  斜杠命令不受影响。
 - 同一数据目录只应运行一个宿主实例（插件锁只保护插件进程）。
 - 未实现消息定时清理；长期运行需自行关注 `relaybot.db` 体积。
 - AI、记忆和人格已从宿主移除，将来以插件形式回归；`relaybot.ai.decide.v1` 等协议名

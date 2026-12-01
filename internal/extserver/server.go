@@ -53,7 +53,9 @@ type Config struct {
 
 	MaxBlobBytes int64
 	MaxBlobTotal int64
-	BlobDir      string // empty keeps blobs in memory
+	// Blobs is the host media store. When nil a bounded in-memory store is used
+	// for the lifetime of the process.
+	Blobs BlobStore
 
 	// RemoteAllowlist admits non-loopback registrations. Empty means only
 	// loopback clients may register; session traffic is always token-bound.
@@ -116,10 +118,14 @@ func New(cfg Config) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	blobs := cfg.Blobs
+	if blobs == nil {
+		blobs = NewMemoryBlobStore(cfg.MaxBlobBytes, cfg.MaxBlobTotal, 15*time.Minute)
+	}
 	server := &Server{
 		cfg:       cfg,
 		logger:    logger,
-		blobs:     NewMemoryBlobStore(cfg.MaxBlobBytes, cfg.MaxBlobTotal, 15*time.Minute),
+		blobs:     blobs,
 		sessions:  make(map[string]*Session),
 		byAdapter: make(map[string]*Session),
 		dedupe:    make(map[string]time.Time),
@@ -391,7 +397,10 @@ func (s *Server) handleUploadBlob(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusBadRequest, "blob is empty")
 		return
 	}
-	blob, err := s.blobs.Put(body, request.Header.Get("Content-Type"))
+	blob, err := s.blobs.Put(request.Context(), body, channel.BlobMeta{
+		MIME: request.Header.Get("Content-Type"),
+		TTL:  15 * time.Minute,
+	})
 	if err != nil {
 		writeError(writer, http.StatusInsufficientStorage, err.Error())
 		return
@@ -400,7 +409,7 @@ func (s *Server) handleUploadBlob(writer http.ResponseWriter, request *http.Requ
 	_ = json.NewEncoder(writer).Encode(map[string]any{
 		"blobId":    blob.ID,
 		"size":      blob.Size,
-		"mediaType": blob.MediaType,
+		"mediaType": blob.MIME,
 		"expiresAt": blob.ExpiresAt,
 	})
 }
@@ -409,13 +418,13 @@ func (s *Server) handleDownloadBlob(writer http.ResponseWriter, request *http.Re
 	if _, ok := s.sessionFromRequest(writer, request); !ok {
 		return
 	}
-	blob, data, err := s.blobs.Get(request.PathValue("blobId"))
+	blob, data, err := s.blobs.Read(request.Context(), request.PathValue("blobId"))
 	if err != nil {
 		writeError(writer, http.StatusNotFound, err.Error())
 		return
 	}
-	if blob.MediaType != "" {
-		writer.Header().Set("Content-Type", blob.MediaType)
+	if blob.MIME != "" {
+		writer.Header().Set("Content-Type", blob.MIME)
 	}
 	writer.Header().Set("Content-Length", fmt.Sprint(len(data)))
 	_, _ = writer.Write(data)

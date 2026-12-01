@@ -75,7 +75,7 @@ func (e *Engine) sendReply(ctx context.Context, messageID int64, incoming Inboun
 func (e *Engine) senderDisplayName(ctx context.Context, incoming Inbound) string {
 	senderID := strings.TrimSpace(incoming.SenderID)
 	if name := strings.TrimSpace(incoming.SenderName); name != "" &&
-		name != senderID && name != incoming.nativeSenderID() {
+		name != senderID && name != incoming.wireSenderID() {
 		return name
 	}
 	if e.store == nil || senderID == "" {
@@ -123,7 +123,9 @@ func (e *Engine) recordOutbound(ctx context.Context, incoming Inbound, messageTy
 			key = keyPrefix + ":" + key
 		}
 		_, _, err := e.store.SaveMessage(ctx, domain.Message{
-			CoreKey:          key,
+			ChannelID:        string(incoming.ChannelID),
+			ExternalID:       key,
+			EventID:          incoming.EventID,
 			ConversationID:   conversationID,
 			ConversationName: target.Name,
 			ChatType:         chatType,
@@ -131,6 +133,7 @@ func (e *Engine) recordOutbound(ctx context.Context, incoming Inbound, messageTy
 			SenderID:         senderID,
 			SenderName:       account.Name,
 			Direction:        domain.DirectionOutbound,
+			Kind:             string(channel.MessageKindChat),
 			MessageType:      messageType,
 			Body:             body,
 			SendResult:       "sent",
@@ -146,14 +149,14 @@ func (e *Engine) recordOutbound(ctx context.Context, incoming Inbound, messageTy
 // to. The adapter owns ChatType, so the engine never infers it from an ID.
 // Native ids are used here: the hub hands them to the platform unchanged.
 func targetFor(incoming Inbound) channel.Conversation {
-	if roomID := incoming.nativeRoomID(); roomID != "" {
+	if roomID := incoming.wireRoomID(); roomID != "" {
 		return channel.Conversation{
 			ChannelID: incoming.ChannelID, ID: roomID,
 			ChatType: channel.ChatGroup, Name: incoming.RoomName,
 		}
 	}
 	return channel.Conversation{
-		ChannelID: incoming.ChannelID, ID: incoming.nativeSenderID(),
+		ChannelID: incoming.ChannelID, ID: incoming.wireSenderID(),
 		ChatType: channel.ChatPrivate, Name: incoming.SenderName,
 	}
 }
@@ -161,18 +164,14 @@ func targetFor(incoming Inbound) channel.Conversation {
 // quoteMessage projects the inbound message into the generic model an adapter
 // needs to build a reply reference.
 func quoteMessage(incoming Inbound) channel.Message {
-	id := incoming.CoreNewID
-	if id == "" {
-		id = incoming.CoreID
-	}
 	return channel.Message{
-		Ref:      channel.MessageRef{ChannelID: incoming.ChannelID, ID: id},
-		Segments: channel.TextSegments(incoming.Body),
-		Native: &channel.NativeMessage{
-			Key: incoming.CoreKey, ID: incoming.CoreID, NewID: incoming.CoreNewID,
-			Type: incoming.MessageType, Raw: incoming.RawJSON,
-			QuoteSenderID: incoming.QuoteSenderID, QuoteText: incoming.QuoteText,
+		Ref: channel.MessageRef{
+			ChannelID: incoming.ChannelID, ID: incoming.ExternalID,
+			RestoreData: incoming.RestoreData,
 		},
+		Kind:     incoming.Kind,
+		Segments: incoming.Segments,
+		Quote:    incoming.Quote,
 	}
 }
 
@@ -191,16 +190,12 @@ func conversationView(incoming Inbound, noMention bool) domain.Conversation {
 }
 
 func messageView(incoming Inbound, account channel.Account) domain.MessageView {
-	raw := json.RawMessage(nil)
-	if json.Valid([]byte(incoming.RawJSON)) {
-		raw = json.RawMessage(incoming.RawJSON)
-	}
-	id := incoming.CoreNewID
-	if id == "" {
-		id = incoming.CoreID
+	var raw json.RawMessage
+	if incoming.Passthrough != nil && json.Valid(incoming.Passthrough.Data) {
+		raw = incoming.Passthrough.Data
 	}
 	return domain.MessageView{
-		ID: id, Type: incoming.MessageType, Text: incoming.Body,
+		ID: incoming.ExternalID, Type: incoming.MessageType, Text: incoming.Body,
 		Timestamp: incoming.Timestamp, Raw: raw,
 	}
 }
@@ -211,29 +206,49 @@ func buildInvocation(incoming Inbound, account channel.Account, tokens []string,
 		timestamp = time.Now()
 	}
 	message := &pluginabi.Message{
-		Type:      pluginabi.MessageText,
+		Type:      pluginMessageType(incoming.MessageType),
 		Content:   incoming.Body,
-		Raw:       []byte(incoming.RawJSON),
+		Raw:       passthroughBytes(incoming.Passthrough),
 		Timestamp: timestamp,
 	}
-	if incoming.CoreNewID != "" {
-		message.ID, _ = strconv.ParseUint(incoming.CoreNewID, 10, 64)
-	} else if incoming.CoreID != "" {
-		message.ID, _ = strconv.ParseUint(incoming.CoreID, 10, 64)
-	}
-	if roomID := incoming.nativeRoomID(); roomID != "" {
+	message.ID, _ = strconv.ParseUint(incoming.ExternalID, 10, 64)
+	if roomID := incoming.wireRoomID(); roomID != "" {
 		message.Sender = pluginabi.Contact{Username: roomID, Kind: pluginabi.ContactRoom}
 		message.Receiver = pluginabi.Contact{Username: account.ID, Nickname: account.Name, Kind: pluginabi.ContactSelf}
 		message.Member = &pluginabi.Member{
-			Username: incoming.nativeSenderID(), Chatroom: roomID,
+			Username: incoming.wireSenderID(), Chatroom: roomID,
 			DisplayName: incoming.SenderName, Nickname: incoming.SenderName,
 		}
 	} else {
-		message.Sender = pluginabi.Contact{Username: incoming.nativeSenderID(), Nickname: incoming.SenderName, Kind: pluginabi.ContactPersonal}
+		message.Sender = pluginabi.Contact{Username: incoming.wireSenderID(), Nickname: incoming.SenderName, Kind: pluginabi.ContactPersonal}
 		message.Receiver = pluginabi.Contact{Username: account.ID, Nickname: account.Name, Kind: pluginabi.ContactSelf}
 	}
 	return pluginabi.Invocation{
 		Tokens: append([]string(nil), tokens...), Raw: incoming.Body,
 		Message: message, Owner: owner,
 	}
+}
+
+func pluginMessageType(value string) pluginabi.MessageType {
+	switch value {
+	case "image":
+		return pluginabi.MessageImage
+	case "voice":
+		return pluginabi.MessageVoice
+	case "video":
+		return pluginabi.MessageVideo
+	case "file":
+		return pluginabi.MessageFile
+	case "text", "mixed":
+		return pluginabi.MessageText
+	default:
+		return pluginabi.MessageUnknown
+	}
+}
+
+func passthroughBytes(passthrough *channel.Passthrough) []byte {
+	if passthrough == nil {
+		return nil
+	}
+	return append([]byte(nil), passthrough.Data...)
 }

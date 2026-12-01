@@ -21,8 +21,7 @@ func (e *Engine) route(ctx context.Context, incoming Inbound, ingested ingestedM
 	conversationID := ingested.conversationID
 	// System notices are persisted for context but never routed. A frame with
 	// no readable text is stored too, but cannot wake a plugin by itself.
-	switch incoming.MessageType {
-	case "10000", "10002", "37", "50":
+	if incoming.Kind == channel.MessageKindSystem {
 		return e.store.MarkIgnored(ctx, id, "system_message")
 	}
 	if strings.TrimSpace(incoming.Body) == "" {
@@ -54,9 +53,6 @@ func (e *Engine) route(ctx context.Context, incoming Inbound, ingested ingestedM
 	specs, err := e.store.ListKeywordPlugins(ctx)
 	if err != nil {
 		return err
-	}
-	if provider, ok := e.plugins.(RemoteSpecProvider); ok {
-		specs = mergePluginSpecs(specs, provider.RemoteSpecs())
 	}
 	owners := e.ownerIDs(ctx)
 	admins := e.adminIDs(ctx)
@@ -133,7 +129,7 @@ func (e *Engine) hostCommand(ctx context.Context, incoming Inbound, botNames []s
 		SenderName: incoming.SenderName,
 		// Core's mention list is authoritative and cannot be faked by text;
 		// member-taking commands act on every entry.
-		Mentions: incoming.Remind,
+		Mentions: incoming.mentions(),
 		BotID:    e.scopedIdentity(incoming.ChannelID, account.ID),
 	}), true
 }

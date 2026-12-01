@@ -176,9 +176,6 @@ func TestEventRoundTrip(t *testing.T) {
 				ID:        "msg_0",
 			},
 			Passthrough: &channel.Passthrough{Format: "wechat.appmsg", Data: json.RawMessage(`{"t":1}`)},
-			Native: &channel.NativeMessage{
-				Key: "k", ID: "msg_1", NewID: "n", Type: "text", Raw: "<xml/>",
-			},
 		},
 	}
 
@@ -227,9 +224,9 @@ func TestEventRoundTrip(t *testing.T) {
 	if got.Message.Passthrough == nil || got.Message.Passthrough.Format != "wechat.appmsg" {
 		t.Fatalf("passthrough lost: %+v", got.Message.Passthrough)
 	}
-	// Native is host-internal transitional data and never crosses the wire.
-	if got.Message.Native != nil {
-		t.Fatalf("native leaked onto the wire: %+v", got.Message.Native)
+	// Adapter-owned raw payloads surface only through Passthrough.
+	if got.Message.Passthrough == nil || string(got.Message.Passthrough.Data) != `{"t":1}` {
+		t.Fatalf("passthrough data lost: %+v", got.Message.Passthrough)
 	}
 }
 

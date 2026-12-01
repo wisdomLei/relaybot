@@ -1,27 +1,34 @@
 package engine
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 
 	"relaybot/channel"
 )
 
-// Inbound is the engine's platform-independent message envelope. Native fields
-// are transitional: they keep the existing WeChat media and memory pipeline
-// working until that parsing moves fully into the adapter.
+// Inbound is the engine's platform-independent message envelope. Everything
+// here comes from the adapter's neutral event: the host never sees platform
+// type codes or vendor message identifiers.
 //
-// RoomID, SenderID and ReceiverID are channel-scoped for non-legacy channels
-// ("qq:bot/123"), so two platforms can share an external id without merging
-// their history, ACL, roles or plugin state. Native* keeps the ids the adapter
-// must use on the wire.
+// RoomID, SenderID and the mention list are channel-scoped host identities
+// ("qq:123"), so two platforms can share an external id without merging their
+// history, ACL, roles or plugin state. The Wire* fields keep the adapter's
+// native ids for outbound calls; they are never persisted.
 type Inbound struct {
-	ChannelID channel.ChannelID
-	EventID   string
+	ChannelID  channel.ChannelID
+	EventID    string
+	ExternalID string
 
-	CoreKey       string
-	CoreID        string
-	CoreNewID     string
+	Kind        channel.MessageKind
+	Segments    []channel.Segment
+	Passthrough *channel.Passthrough
+	ReplyTo     *channel.MessageRef
+	Quote       *channel.Quote
+	RestoreData json.RawMessage
+	Mentions    []channel.Actor
+
 	Body          string
 	MessageType   string
 	Timestamp     time.Time
@@ -32,37 +39,37 @@ type Inbound struct {
 	SenderName    string
 	ReceiverID    string
 	ReceiverName  string
-	Remind        []string
 	MentionedBot  bool
 	QuotedBot     bool
-	QuoteSenderID string
-	QuoteText     string
-	RawJSON       string
 
-	NativeRoomID     string
-	NativeSenderID   string
-	NativeReceiverID string
-	NativeRemind     []string
-	scoped           bool
+	WireRoomID     string
+	WireSenderID   string
+	WireReceiverID string
+	WireMentions   []string
+	scoped         bool
 }
 
 func (m Inbound) mentions() []string {
-	if m.NativeRemind != nil {
-		return m.NativeRemind
+	if m.WireMentions != nil {
+		return m.WireMentions
 	}
-	return m.Remind
+	ids := make([]string, 0, len(m.Mentions))
+	for _, mention := range m.Mentions {
+		ids = append(ids, mention.ID)
+	}
+	return ids
 }
 
-func (m Inbound) nativeRoomID() string {
-	if m.NativeRoomID != "" {
-		return m.NativeRoomID
+func (m Inbound) wireRoomID() string {
+	if m.WireRoomID != "" {
+		return m.WireRoomID
 	}
 	return m.RoomID
 }
 
-func (m Inbound) nativeSenderID() string {
-	if m.NativeSenderID != "" {
-		return m.NativeSenderID
+func (m Inbound) wireSenderID() string {
+	if m.WireSenderID != "" {
+		return m.WireSenderID
 	}
 	return m.SenderID
 }
@@ -71,14 +78,12 @@ func (m Inbound) MentionedFor(account channel.Account) bool {
 	if m.MentionedBot {
 		return true
 	}
-	if account.ID != "" && m.RoomID == "" {
-		return true
+	if account.ID == "" {
+		return false
 	}
-	if account.ID != "" {
-		for _, reminded := range m.mentions() {
-			if reminded == account.ID {
-				return true
-			}
+	for _, mention := range m.mentions() {
+		if mention == account.ID {
+			return true
 		}
 	}
 	return false
@@ -88,7 +93,7 @@ func (m Inbound) QuotedBotFor(account channel.Account) bool {
 	if m.QuotedBot {
 		return true
 	}
-	return account.ID != "" && m.QuoteSenderID == account.ID
+	return account.ID != "" && m.Quote != nil && m.Quote.Sender.ID == account.ID
 }
 
 func inboundFromEvent(event channel.Event) (Inbound, bool) {
@@ -96,9 +101,21 @@ func inboundFromEvent(event channel.Event) (Inbound, bool) {
 		return Inbound{}, false
 	}
 	message := event.Message
+	kind := message.Kind
+	if kind == "" {
+		kind = channel.MessageKindChat
+	}
 	incoming := Inbound{
 		ChannelID:    event.ChannelID,
 		EventID:      event.ID,
+		ExternalID:   firstNonEmpty(message.Ref.ID, event.ID),
+		Kind:         kind,
+		Segments:     append([]channel.Segment(nil), message.Segments...),
+		Passthrough:  message.Passthrough,
+		ReplyTo:      message.ReplyTo,
+		Quote:        message.Quote,
+		RestoreData:  message.Ref.RestoreData,
+		Mentions:     append([]channel.Actor(nil), message.Mentions...),
 		Body:         message.PlainText(),
 		Timestamp:    event.OccurredAt,
 		ChatType:     string(event.Conversation.ChatType),
@@ -109,35 +126,54 @@ func inboundFromEvent(event channel.Event) (Inbound, bool) {
 		MentionedBot: message.MentionedBot,
 		QuotedBot:    message.QuotedBot,
 	}
-	if message.Native != nil {
-		incoming.CoreKey = message.Native.Key
-		incoming.CoreID = message.Native.ID
-		incoming.CoreNewID = message.Native.NewID
-		incoming.MessageType = message.Native.Type
-		incoming.RawJSON = message.Native.Raw
-		incoming.ReceiverID = message.Native.ReceiverID
-		incoming.ReceiverName = message.Native.ReceiverName
-		incoming.QuoteSenderID = message.Native.QuoteSenderID
-		incoming.QuoteText = message.Native.QuoteText
-		if incoming.RoomName == "" {
-			incoming.RoomName = message.Native.RoomName
-		}
-	}
-	// Extension events carry no Core ids. The host still needs a stable,
-	// channel-scoped identity for dedupe and persistence, so fall back to the
-	// event id namespaced by channel.
-	if incoming.CoreKey == "" && event.ID != "" {
-		incoming.CoreKey = string(event.ChannelID) + ":" + event.ID
-	}
-	if incoming.MessageType == "" {
-		incoming.MessageType = "text"
-	}
-	for _, mention := range message.Mentions {
-		if strings.TrimSpace(mention.ID) != "" {
-			incoming.Remind = append(incoming.Remind, mention.ID)
-		}
-	}
+	incoming.MessageType = messageTypeFor(kind, incoming.Segments)
 	return incoming, true
+}
+
+// messageTypeFor is the neutral business label shown in the console and passed
+// to plugins. A mixed message keeps its ordered segments; the label is only a
+// convenience, never a routing decision.
+func messageTypeFor(kind channel.MessageKind, segments []channel.Segment) string {
+	if kind == channel.MessageKindSystem {
+		return "system"
+	}
+	if kind == channel.MessageKindNotice {
+		return "notice"
+	}
+	seen := ""
+	mixed := false
+	for _, segment := range segments {
+		value := string(segment.Type)
+		if segment.Type == channel.SegmentText {
+			value = "text"
+		}
+		if value == "" {
+			continue
+		}
+		if seen == "" {
+			seen = value
+			continue
+		}
+		if seen != value {
+			mixed = true
+		}
+	}
+	if mixed {
+		return "mixed"
+	}
+	if seen == "" {
+		return "text"
+	}
+	return seen
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
 }
 
 func groupRoomID(conversation channel.Conversation) string {

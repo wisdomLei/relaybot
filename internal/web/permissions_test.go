@@ -377,7 +377,7 @@ func TestPermissionsPageShowsPluginStateAndGroupPicker(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := server.store.SaveMessage(ctx, domain.Message{
-		CoreKey: "m1", ConversationID: "other@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "m1", ConversationID: "other@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "other@chatroom", SenderID: "wxid_a", Direction: domain.DirectionInbound,
 		MessageType: "text", Body: "hi", Timestamp: time.Now(),
 	}); err != nil {
@@ -411,7 +411,7 @@ func TestPermissionsPickerCarriesEveryMemberAlias(t *testing.T) {
 	server := newConsoleTestServer(t, &fakeAdmin{})
 	ctx := context.Background()
 	if _, _, err := server.store.SaveMessage(ctx, domain.Message{
-		CoreKey: "m1", ConversationID: "room@chatroom", ConversationName: "测试群",
+		ExternalID: "m1", ConversationID: "room@chatroom", ConversationName: "测试群",
 		ChatType: domain.ChatGroup, RoomID: "room@chatroom", SenderID: "wxid_one",
 		Direction: domain.DirectionInbound, MessageType: "text", Body: "hi", Timestamp: time.Now(),
 	}); err != nil {
@@ -506,7 +506,7 @@ func TestPermissionsHidesInheritedGroupsWhenDefaultDisabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, _, err := server.store.SaveMessage(ctx, domain.Message{
-		CoreKey: "m1", ConversationID: "other@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "m1", ConversationID: "other@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "other@chatroom", SenderID: "wxid_a", Direction: domain.DirectionInbound,
 		MessageType: "text", Body: "hi", Timestamp: time.Now(),
 	}); err != nil {

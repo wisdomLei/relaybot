@@ -5,6 +5,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -44,12 +45,6 @@ type QuoteArmer interface {
 	ClearQuote(pluginID, target string)
 }
 
-// RemoteSpecProvider is implemented by supervisors that can host development
-// plugins over the dev bridge. It is optional so existing test fakes stay valid.
-type RemoteSpecProvider interface {
-	RemoteSpecs() []domain.PluginSpec
-}
-
 // NameEnqueuer is implemented by the background name resolver. Enqueue calls
 // are non-blocking; the resolver owns all rate limiting.
 type NameEnqueuer interface {
@@ -73,6 +68,7 @@ type Engine struct {
 	plugins        PluginRunner
 	names          NameEnqueuer
 	nameResolvers  map[channel.ChannelID]NameEnqueuer
+	blobs          channel.BlobStore
 	logger         *slog.Logger
 
 	perms *perm.Resolver
@@ -164,14 +160,10 @@ func (e *Engine) quoteReferenceFor(id channel.ChannelID) QuoteReference {
 	return e.quoteRefs[id]
 }
 
-// SetLegacyConversationIDs marks channels whose external ids were stored
-// without a channel namespace before RelayBot became multi-channel. WeChat is
-// the first such channel: existing rows, ACL entries and memories keep using
-// the raw wxid/@chatroom keys, while new channels are namespaced automatically.
-//
-// This is a transitional switch. Once the store carries channel_id natively,
-// the engine can drop it and scope every channel the same way.
-func (e *Engine) SetLegacyConversationIDs(ids ...channel.ChannelID) {
+// SetRawIdentityChannels marks adapters that already emit globally unique ids
+// (for example an existing WeChat deployment whose rows predate channel
+// namespacing). New adapters are scoped automatically.
+func (e *Engine) SetRawIdentityChannels(ids ...channel.ChannelID) {
 	for _, id := range ids {
 		if id != "" {
 			e.legacyIDs[id] = true
@@ -179,9 +171,9 @@ func (e *Engine) SetLegacyConversationIDs(ids ...channel.ChannelID) {
 	}
 }
 
-// scopedIdentity keeps external ids stable for legacy channels and namespaces
-// new channels so two platforms can both have group "123456" without merging
-// their history, ACL, roles or plugin state. The operation is idempotent.
+// scopedIdentity namespaces host-owned identities so two platforms can both
+// have group "123456" without merging their history, ACL, roles or plugin
+// state. The operation is idempotent.
 func (e *Engine) scopedIdentity(id channel.ChannelID, external string) string {
 	if external == "" || id == "" || e.legacyIDs[id] {
 		return external
@@ -194,26 +186,28 @@ func (e *Engine) scopedIdentity(id channel.ChannelID, external string) string {
 }
 
 // scopeInbound converts the adapter's native identity into channel-scoped
-// identity for everything the host owns. Outbound sends still use the Native*
-// fields. Legacy channels (WeChat today) keep raw ids so existing rows, ACL,
-// roles and memories remain readable.
+// identity for everything the host owns. Outbound sends still use the Wire*
+// fields, which keep the ids the adapter must use on the wire.
 func (e *Engine) scopeInbound(in *Inbound) {
 	if in.scoped {
 		return
 	}
 	in.scoped = true
-	in.NativeRoomID = in.RoomID
-	in.NativeSenderID = in.SenderID
-	in.NativeReceiverID = in.ReceiverID
-	in.NativeRemind = append([]string(nil), in.Remind...)
+	in.WireRoomID = in.RoomID
+	in.WireSenderID = in.SenderID
+	in.WireReceiverID = in.ReceiverID
+	in.WireMentions = make([]string, 0, len(in.Mentions))
+	for _, mention := range in.Mentions {
+		in.WireMentions = append(in.WireMentions, mention.ID)
+	}
 	if in.ChannelID == "" || e.legacyIDs[in.ChannelID] {
 		return
 	}
 	in.RoomID = e.scopedIdentity(in.ChannelID, in.RoomID)
 	in.SenderID = e.scopedIdentity(in.ChannelID, in.SenderID)
 	in.ReceiverID = e.scopedIdentity(in.ChannelID, in.ReceiverID)
-	for index := range in.Remind {
-		in.Remind[index] = e.scopedIdentity(in.ChannelID, in.Remind[index])
+	for index := range in.Mentions {
+		in.Mentions[index].ID = e.scopedIdentity(in.ChannelID, in.Mentions[index].ID)
 	}
 }
 
@@ -329,6 +323,13 @@ func (e *Engine) SetChannelStatus(status *channelstatus.Registry) {
 	e.status = status
 }
 
+// SetBlobStore attaches the host media directory. Before a message is stored,
+// staged blobs referenced by its segments are promoted to permanent entries so
+// an extension's short-lived upload cannot expire while the message remains.
+func (e *Engine) SetBlobStore(blobs channel.BlobStore) {
+	e.blobs = blobs
+}
+
 // sendOutbound refuses a known-unavailable channel before queueing a command.
 // The adapter's send would eventually fail too, but with a generic timeout that
 // the console cannot explain; the reported state gives the user a reason.
@@ -359,7 +360,7 @@ func (e *Engine) dispatch(ctx context.Context, incoming Inbound) {
 		ingestCancel()
 		if err != nil {
 			e.logger.Error("message ingest failed", "conversation", conversation, "error", err)
-			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.CoreID)
+			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
 			return
 		}
 		if !keep {
@@ -383,7 +384,7 @@ func (e *Engine) dispatch(ctx context.Context, incoming Inbound) {
 		defer cancel()
 		if err := e.route(handleCtx, incoming, ingested); err != nil {
 			e.logger.Error("message handling failed", "conversation", conversation, "error", err)
-			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.CoreID)
+			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
 		}
 	}()
 }
@@ -396,16 +397,46 @@ type ingestedMessage struct {
 	id             int64
 }
 
+// promoteSegments turns staging blob IDs into permanent entries. The returned
+// slice owns its media values: the event may still be referenced by the adapter
+// or extension that submitted it.
+func (e *Engine) promoteSegments(ctx context.Context, segments []channel.Segment) []channel.Segment {
+	if e.blobs == nil || len(segments) == 0 {
+		return segments
+	}
+	promoter, canPromote := e.blobs.(channel.BlobPromoter)
+	if !canPromote {
+		return segments
+	}
+	promoted := make([]channel.Segment, len(segments))
+	copy(promoted, segments)
+	for index := range promoted {
+		attachment := promoted[index].Media
+		if attachment == nil || attachment.Source != channel.MediaSourceBlob || attachment.BlobID == "" {
+			continue
+		}
+		owned := *attachment
+		blob, err := promoter.Promote(ctx, owned.BlobID)
+		if err == nil {
+			owned.BlobID = blob.ID
+			owned.Size = blob.Size
+			if owned.MIME == "" {
+				owned.MIME = blob.MIME
+			}
+		} else {
+			e.logger.Debug("promote inbound blob", "blob_id", owned.BlobID, "error", err)
+		}
+		// Assign even on failure: the copy must not alias the event's media.
+		promoted[index].Media = &owned
+	}
+	return promoted
+}
+
 // ingest persists an inbound message and queues name lookups. It does no
 // routing, so it can run before the per-conversation lock: a slow AI turn must
 // not postpone saving later messages. keep is false for duplicates (Core may
 // replay the stream), self messages and empty text.
 func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage, bool, error) {
-	// Type 51 is a status/read receipt, not a message. It has no content worth
-	// storing and must never wake a plugin.
-	if incoming.MessageType == "51" {
-		return ingestedMessage{}, false, nil
-	}
 	account, err := e.accountFor(ctx, incoming.ChannelID)
 	if err != nil && !errors.Is(err, channel.ErrUnavailable) {
 		return ingestedMessage{}, false, err
@@ -420,12 +451,12 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 	if conversationID == "" {
 		return ingestedMessage{}, false, errors.New("message has no conversation identity")
 	}
-	conversationID = e.scopedIdentity(incoming.ChannelID, conversationID)
-	isSelf := account.ID != "" && incoming.nativeSenderID() == account.ID
+	incoming.Segments = e.promoteSegments(ctx, incoming.Segments)
+	isSelf := account.ID != "" && incoming.wireSenderID() == account.ID
 	message := domain.Message{
-		CoreKey:          incoming.CoreKey,
-		CoreID:           incoming.CoreID,
-		CoreNewID:        incoming.CoreNewID,
+		ChannelID:        string(incoming.ChannelID),
+		ExternalID:       incoming.ExternalID,
+		EventID:          incoming.EventID,
 		ConversationID:   conversationID,
 		ConversationName: incoming.RoomName,
 		ChatType:         incoming.ChatType,
@@ -433,14 +464,20 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		SenderID:         incoming.SenderID,
 		SenderName:       incoming.SenderName,
 		Direction:        domain.DirectionInbound,
+		Kind:             string(incoming.Kind),
 		MessageType:      incoming.MessageType,
 		Body:             incoming.Body,
 		AIText:           incoming.Body,
-		RawJSON:          incoming.RawJSON,
+		SegmentsJSON:     encodeSegments(incoming.Segments),
+		PassthroughJSON:  encodePassthrough(incoming.Passthrough),
+		ReplyToID:        replyToID(incoming.ReplyTo),
 		Timestamp:        incoming.Timestamp,
 		Mentioned:        incoming.MentionedFor(account),
 		QuotedBot:        incoming.QuotedBotFor(account),
-		QuoteTarget:      incoming.QuoteSenderID,
+	}
+	if incoming.Quote != nil {
+		message.QuoteSender = incoming.Quote.Sender.ID
+		message.QuoteText = incoming.Quote.Text
 	}
 	if isSelf {
 		message.Direction = domain.DirectionOutbound
@@ -476,6 +513,31 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		return ingested, false, e.store.MarkIgnored(ctx, id, "empty")
 	}
 	return ingested, true, nil
+}
+
+func encodeSegments(segments []channel.Segment) string {
+	if len(segments) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(segments)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func encodePassthrough(passthrough *channel.Passthrough) string {
+	if passthrough == nil || len(passthrough.Data) == 0 {
+		return ""
+	}
+	return string(passthrough.Data)
+}
+
+func replyToID(reference *channel.MessageRef) string {
+	if reference == nil {
+		return ""
+	}
+	return reference.ID
 }
 
 // handle ingests and routes one message. dispatch uses the two steps

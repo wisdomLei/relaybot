@@ -205,12 +205,3 @@ func TestInstallZipEnforcesPluginLimit(t *testing.T) {
 		t.Fatal("rejected plugin was persisted")
 	}
 }
-
-func TestInstallZipRejectsDevBridgeAttachedPlugin(t *testing.T) {
-	supervisor, _ := newInstallSupervisor(t)
-	supervisor.remote = &fakeRemote{attached: map[string]bool{"demo": true}}
-	_, err := installZipBytes(t, supervisor, "", pluginZip(t, "", "demo", "1.0.0", peBytes("demo"), nil))
-	if err == nil || !strings.Contains(err.Error(), "开发桥") {
-		t.Fatalf("InstallZip() error = %v", err)
-	}
-}

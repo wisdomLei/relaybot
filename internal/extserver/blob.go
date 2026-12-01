@@ -1,6 +1,7 @@
 package extserver
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -8,27 +9,21 @@ import (
 	"relaybot/channel"
 )
 
-// Blob is one staged media file. Extensions use blob IDs instead of asking the
-// host to reach a URL that may be behind NAT.
-type Blob struct {
-	ID        string
-	Size      int64
-	MediaType string
-	ExpiresAt time.Time
-}
-
+// BlobStore is the staging store extensions use through the session endpoints.
+// The host injects its durable media store; an in-memory store keeps unit tests
+// and one-off hosts self-contained.
 type BlobStore interface {
-	Put(data []byte, mediaType string) (Blob, error)
-	Get(id string) (Blob, []byte, error)
+	Put(ctx context.Context, data []byte, meta channel.BlobMeta) (channel.Blob, error)
+	Read(ctx context.Context, id string) (channel.Blob, []byte, error)
 }
 
 type memoryBlob struct {
-	Blob
+	blob channel.Blob
 	data []byte
 }
 
-// MemoryBlobStore is the default staging store. It is deliberately bounded and
-// short-lived: media is downloaded by the peer within the TTL, not archived.
+// MemoryBlobStore is a bounded, short-lived staging store. It exists for tests
+// and hosts that do not configure a media directory.
 type MemoryBlobStore struct {
 	mu       sync.Mutex
 	blobs    map[string]memoryBlob
@@ -52,51 +47,59 @@ func NewMemoryBlobStore(maxBlob, maxTotal int64, ttl time.Duration) *MemoryBlobS
 	}
 }
 
-func (m *MemoryBlobStore) Put(data []byte, mediaType string) (Blob, error) {
-	if int64(len(data)) > m.maxBlob {
-		return Blob{}, fmt.Errorf("blob exceeds %d bytes", m.maxBlob)
+func (m *MemoryBlobStore) Put(ctx context.Context, data []byte, meta channel.BlobMeta) (channel.Blob, error) {
+	if err := ctx.Err(); err != nil {
+		return channel.Blob{}, err
 	}
-	if mediaType == "" {
-		mediaType = "application/octet-stream"
+	if int64(len(data)) > m.maxBlob {
+		return channel.Blob{}, fmt.Errorf("blob exceeds %d bytes", m.maxBlob)
+	}
+	mime := meta.MIME
+	if mime == "" {
+		mime = "application/octet-stream"
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked()
 	if m.total+int64(len(data)) > m.maxTotal {
-		return Blob{}, fmt.Errorf("blob storage is full")
+		return channel.Blob{}, fmt.Errorf("blob storage is full")
 	}
-	blob := Blob{
+	blob := channel.Blob{
 		ID:        randomID("blob_", 16),
+		Name:      meta.Name,
+		MIME:      mime,
 		Size:      int64(len(data)),
-		MediaType: mediaType,
 		ExpiresAt: m.now().Add(m.ttl),
 	}
-	m.blobs[blob.ID] = memoryBlob{Blob: blob, data: data}
+	m.blobs[blob.ID] = memoryBlob{blob: blob, data: data}
 	m.total += blob.Size
 	return blob, nil
 }
 
-func (m *MemoryBlobStore) Get(id string) (Blob, []byte, error) {
+func (m *MemoryBlobStore) Read(ctx context.Context, id string) (channel.Blob, []byte, error) {
+	if err := ctx.Err(); err != nil {
+		return channel.Blob{}, nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	stored, ok := m.blobs[id]
 	if !ok {
-		return Blob{}, nil, fmt.Errorf("%w: blob %q", channel.ErrNotFound, id)
+		return channel.Blob{}, nil, fmt.Errorf("%w: blob %q", channel.ErrNotFound, id)
 	}
-	if !m.now().Before(stored.ExpiresAt) {
+	if stored.blob.Expired(m.now()) {
 		delete(m.blobs, id)
-		m.total -= stored.Size
-		return Blob{}, nil, fmt.Errorf("%w: blob %q", channel.ErrExpired, id)
+		m.total -= stored.blob.Size
+		return channel.Blob{}, nil, fmt.Errorf("%w: blob %q", channel.ErrExpired, id)
 	}
-	return stored.Blob, stored.data, nil
+	return stored.blob, stored.data, nil
 }
 
 func (m *MemoryBlobStore) pruneLocked() {
 	now := m.now()
 	for id, stored := range m.blobs {
-		if !now.Before(stored.ExpiresAt) {
+		if stored.blob.Expired(now) {
 			delete(m.blobs, id)
-			m.total -= stored.Size
+			m.total -= stored.blob.Size
 		}
 	}
 }

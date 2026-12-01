@@ -21,8 +21,8 @@ type CoreConfig struct {
 }
 
 // LoadCoreConfig reads the adapter-owned environment variables and prepares
-// its work directory. A missing executable is not an error: the host starts
-// without the WeChat channel and the adapter reports itself unavailable.
+// its work directory. A missing executable is not an error: the host simply
+// does not install the WeChat adapter, and extension adapters can still run.
 func LoadCoreConfig(root, dataDir string) (CoreConfig, error) {
 	cfg := CoreConfig{
 		WorkDir:    filepath.Join(dataDir, "core"),

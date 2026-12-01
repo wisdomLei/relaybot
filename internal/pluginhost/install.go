@@ -107,9 +107,6 @@ func (s *Supervisor) InstallZip(ctx context.Context, expectID string, source io.
 			return InstallResult{}, fmt.Errorf("插件数量已达上限（%d）", s.cfg.HardMaxPlugins)
 		}
 	}
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-		return InstallResult{}, fmt.Errorf("插件 %s 正连接到开发桥，请先停止 devhost", id)
-	}
 
 	_, builtin := s.builtinCandidate(id)
 	if err := validateSystemManifest(existing, found, builtin, prepared.manifest); err != nil {
@@ -142,9 +139,6 @@ func (s *Supervisor) ReplaceExecutable(ctx context.Context, id string, source io
 	}
 	if strings.TrimSpace(existing.InstallDir) == "" {
 		return InstallResult{}, errors.New("插件安装目录不可用")
-	}
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-		return InstallResult{}, fmt.Errorf("插件 %s 正连接到开发桥，请先停止 devhost", id)
 	}
 
 	spooled, cleanup, err := s.spoolUpload(source, size)
@@ -214,9 +208,6 @@ func (s *Supervisor) ResetToBuiltin(ctx context.Context, id string) (InstallResu
 	}
 	if !hadPointer {
 		return InstallResult{}, errors.New("插件没有上传覆盖")
-	}
-	if remote := s.remoteRunner(); remote != nil && remote.Attached(id) {
-		return InstallResult{}, fmt.Errorf("插件 %s 正连接到开发桥，请先停止 devhost", id)
 	}
 
 	s.installMu.Lock()

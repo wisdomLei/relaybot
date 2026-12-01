@@ -36,6 +36,11 @@ type CapabilityRouter interface {
 	CallFrom(ctx context.Context, pluginID string, request pluginabi.CapabilityRequest) (pluginabi.CapabilityResult, error)
 }
 
+// legacyChannelID is the adapter that owns this legacy plugin ABI. The
+// platform stores channel identity explicitly; the ABI itself is still
+// WeChat-shaped.
+const legacyChannelID = "wechat"
+
 type Options struct {
 	PluginID string
 	Store    *store.Store
@@ -141,15 +146,15 @@ func (c *messageClient) SendText(ctx context.Context, target, text string, menti
 	if c.store != nil {
 		chatType := domainChatType(c.targetInfo(target).ChatType)
 		_, _, saveErr := c.store.SaveMessage(ctx, domain.Message{
-			CoreKey:        key,
-			CoreID:         strconv.FormatUint(receipt.ID, 10),
-			CoreNewID:      strconv.FormatUint(receipt.NewID, 10),
+			ChannelID:      legacyChannelID,
+			ExternalID:     key,
 			ConversationID: target,
 			ChatType:       chatType,
 			RoomID:         roomID(chatType, target),
 			SenderID:       account.ID,
 			SenderName:     account.Name,
 			Direction:      domain.DirectionOutbound,
+			Kind:           "chat",
 			MessageType:    "text",
 			Body:           text,
 			SendResult:     fmt.Sprintf("sent id=%d new_id=%d client_id=%s", receipt.ID, receipt.NewID, receipt.ClientID),
@@ -235,15 +240,15 @@ func (c *messageClient) SendMedia(ctx context.Context, target string, upload mes
 	if c.store != nil {
 		chatType := domainChatType(c.targetInfo(target).ChatType)
 		_, _, saveErr := c.store.SaveMessage(ctx, domain.Message{
-			CoreKey:        outboundKey(target, receipt, now),
-			CoreID:         strconv.FormatUint(receipt.ID, 10),
-			CoreNewID:      strconv.FormatUint(receipt.NewID, 10),
+			ChannelID:      legacyChannelID,
+			ExternalID:     outboundKey(target, receipt, now),
 			ConversationID: target,
 			ChatType:       chatType,
 			RoomID:         roomID(chatType, target),
 			SenderID:       account.ID,
 			SenderName:     account.Name,
 			Direction:      domain.DirectionOutbound,
+			Kind:           "chat",
 			MessageType:    "image",
 			Body:           "[图片] " + name,
 			SendResult:     fmt.Sprintf("sent id=%d new_id=%d client_id=%s", receipt.ID, receipt.NewID, receipt.ClientID),

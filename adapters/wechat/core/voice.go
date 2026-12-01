@@ -80,6 +80,54 @@ func (c *Client) TranscribeVoice(ctx context.Context, id, newID uint64, size uin
 	}
 }
 
+// downloadVoiceMaxBody bounds a voice download. WeChat voice bodies are small
+// (kilobytes to a few megabytes), so 20 MiB is already generous.
+const downloadVoiceMaxBody = 20 << 20
+
+// DownloadVoice downloads the raw encoded voice body for one message. size is
+// the XML length attribute (body bytes), not voicelength. The returned data is
+// not transcoded: SILK/AMR bytes are returned exactly as Core produced them.
+func (c *Client) DownloadVoice(ctx context.Context, id, newID, size uint64, name string) ([]byte, string, error) {
+	if id == 0 && newID == 0 {
+		return nil, "", errors.New("download voice needs a message id")
+	}
+	if size == 0 {
+		return nil, "", errors.New("download voice needs a non-zero size")
+	}
+	query := url.Values{}
+	if id != 0 {
+		query.Set("id", strconv.FormatUint(id, 10))
+	}
+	if newID != 0 {
+		query.Set("new_id", strconv.FormatUint(newID, 10))
+	}
+	query.Set("size", strconv.FormatUint(size, 10))
+	if strings.TrimSpace(name) != "" {
+		query.Set("name", name)
+	}
+	response, err := c.do(ctx, http.MethodGet, "/api/message/download/voice?"+query.Encode(), nil,
+		"application/octet-stream,application/json")
+	if err != nil {
+		return nil, "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, downloadVoiceMaxBody+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read download voice response: %w", err)
+	}
+	if len(body) > downloadVoiceMaxBody {
+		return nil, "", errors.New("voice is too large")
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("core HTTP %d: %s", response.StatusCode, compact(body))
+	}
+	mediaType := strings.TrimSpace(response.Header.Get("Content-Type"))
+	if mediaType == "" || strings.HasPrefix(mediaType, "application/json") {
+		mediaType = "audio/silk"
+	}
+	return body, mediaType, nil
+}
+
 // transcribeVoiceText extracts the transcript string. An absent or null data
 // field and an explicit empty string are both valid "nothing recognized"
 // results; any other JSON type is a malformed response.

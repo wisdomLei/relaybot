@@ -29,7 +29,7 @@ func TestRecentContextBeforeExcludesTheTriggerAndLaterMessages(t *testing.T) {
 	save := func(key, body string, at time.Time) int64 {
 		t.Helper()
 		id, _, err := st.SaveMessage(ctx, domain.Message{
-			CoreKey: key, ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
+			ExternalID: key, ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 			SenderID: "wxid_user", MessageType: "text", Direction: domain.DirectionInbound,
 			Body: body, Timestamp: at,
 		})
@@ -58,70 +58,46 @@ func TestRecentContextBeforeExcludesTheTriggerAndLaterMessages(t *testing.T) {
 	}
 }
 
-func TestMessageDeduplicationByEachCoreIdentity(t *testing.T) {
+func TestMessageDeduplicationByIdentity(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
-	base := domain.Message{ConversationID: "room@chatroom", ChatType: domain.ChatGroup, Body: "hello"}
-	base.CoreKey = "first"
-	base.CoreID = "100"
+	base := domain.Message{
+		ChannelID: "wechat", ExternalID: "first", EventID: "evt-1",
+		ConversationID: "room@chatroom", ChatType: domain.ChatGroup, Body: "hello",
+	}
 	if _, inserted, err := store.SaveMessage(ctx, base); err != nil || !inserted {
 		t.Fatalf("save first message: %v %v", inserted, err)
 	}
-	base.CoreKey = "second"
-	base.CoreID = "101"
-	base.CoreNewID = "200"
-	if _, inserted, err := store.SaveMessage(ctx, base); err != nil || !inserted {
-		t.Fatalf("save second message: %v %v", inserted, err)
-	}
-	base.CoreKey = ""
 	if _, inserted, err := store.SaveMessage(ctx, base); err != nil || inserted {
-		t.Fatalf("expected core ID deduplication: %v %v", inserted, err)
+		t.Fatalf("expected identity deduplication: %v %v", inserted, err)
 	}
-	base.CoreID = ""
-	base.CoreNewID = "201"
-	base.CoreKey = "third"
+	base.ExternalID = "second"
 	if _, inserted, err := store.SaveMessage(ctx, base); err != nil || !inserted {
-		t.Fatalf("message without old ID should save: %v %v", inserted, err)
+		t.Fatalf("a different external id should save: %v %v", inserted, err)
+	}
+	base.ChannelID = "qq"
+	base.ExternalID = "first"
+	if _, inserted, err := store.SaveMessage(ctx, base); err != nil || !inserted {
+		t.Fatalf("the same external id on another channel should save: %v %v", inserted, err)
 	}
 }
 
-func TestMessageByCoreRefFindsQuotedRecordOriginal(t *testing.T) {
-	ctx := context.Background()
-	st := testStore(t)
-	raw := `{"content":{"value":"<msg><appmsg><type>19</type><recorditem><![CDATA[<recordinfo><title>记录</title></recordinfo>]]></recorditem></appmsg></msg>"}}`
-	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "2625428007617914798", CoreID: "1280064253", CoreNewID: "2625428007617914798",
-		ConversationID: "wxid_peer", ChatType: domain.ChatPrivate,
-		SenderID: "wxid_peer", MessageType: "app", Body: "记录", RawJSON: raw,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	message, found, err := st.MessageByCoreRef(ctx, "wxid_peer", "2625428007617914798")
-	if err != nil || !found || message.MessageType != "app" || !strings.Contains(message.RawJSON, "recordinfo") {
-		t.Fatalf("lookup = %+v, %v, %v", message, found, err)
-	}
-	if _, found, err := st.MessageByCoreRef(ctx, "other@chatroom", "2625428007617914798"); err != nil || found {
-		t.Fatalf("another conversation must not resolve the quote: found=%v err=%v", found, err)
-	}
-	if _, found, err := st.MessageByCoreRef(ctx, "wxid_peer", ""); err != nil || found {
-		t.Fatalf("empty ref must not match: found=%v err=%v", found, err)
-	}
-}
-
-func TestSaveMessageTreatsZeroCoreIDAsEmpty(t *testing.T) {
+func TestSaveMessageTreatsZeroExternalIDAsEmpty(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
 	first := domain.Message{
-		CoreKey: "out:room@chatroom:c1", CoreID: "0", CoreNewID: "11",
+		ChannelID: "wechat", ExternalID: "0", EventID: "evt-1",
 		ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 		Direction: domain.DirectionOutbound, Body: "第一条回复",
 	}
 	if _, inserted, err := store.SaveMessage(ctx, first); err != nil || !inserted {
 		t.Fatalf("save first outbound: %v %v", inserted, err)
 	}
+	if _, inserted, err := store.SaveMessage(ctx, first); err != nil || inserted {
+		t.Fatalf("the same fallback event id must dedupe: %v %v", inserted, err)
+	}
 	second := first
-	second.CoreKey = "out:room@chatroom:c2"
-	second.CoreNewID = "12"
+	second.EventID = "evt-2"
 	second.Body = "第二条回复"
 	if _, inserted, err := store.SaveMessage(ctx, second); err != nil || !inserted {
 		t.Fatalf("a zero receipt id must not swallow later replies: %v %v", inserted, err)
@@ -140,7 +116,7 @@ func TestListMessagesReturnsAIText(t *testing.T) {
 	store := testStore(t)
 	at := time.Now().Add(-time.Hour)
 	if _, _, err := store.SaveMessage(ctx, domain.Message{
-		CoreKey: "with-ai-text", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "with-ai-text", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "room@chatroom", SenderID: "wxid_a", SenderName: "张三",
 		Direction: domain.DirectionInbound, MessageType: "app",
 		Body:      "<msg><appmsg><title>原始</title></appmsg></msg>",
@@ -172,7 +148,7 @@ func TestSaveGroupMessagePersistsConversationTitleAndContact(t *testing.T) {
 	ctx := context.Background()
 	store := testStore(t)
 	message := domain.Message{
-		CoreKey: "group-name", ConversationID: "room@chatroom", ConversationName: "测试群",
+		ExternalID: "group-name", ConversationID: "room@chatroom", ConversationName: "测试群",
 		ChatType: domain.ChatGroup, RoomID: "room@chatroom",
 		SenderID: "wxid_sender", SenderName: "张三", Body: "你好",
 	}
@@ -189,7 +165,7 @@ func TestSaveGroupMessagePersistsConversationTitleAndContact(t *testing.T) {
 	}
 
 	private := domain.Message{
-		CoreKey: "private-name", ConversationID: "wxid_friend", ChatType: domain.ChatPrivate,
+		ExternalID: "private-name", ConversationID: "wxid_friend", ChatType: domain.ChatPrivate,
 		SenderID: "wxid_friend", SenderName: "李四", Body: "在吗",
 	}
 	if _, inserted, err := store.SaveMessage(ctx, private); err != nil || !inserted {
@@ -321,14 +297,14 @@ func TestSearchMessagesJoinsDisplayNames(t *testing.T) {
 	st := testStore(t)
 	now := time.Now()
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "m1", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "m1", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "room@chatroom", SenderID: "wxid_b", Direction: domain.DirectionInbound,
 		MessageType: "text", Body: "member message", Timestamp: now.Add(time.Second),
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "m2", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
+		ExternalID: "m2", ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 		RoomID: "room@chatroom", SenderID: "wxid_a", Direction: domain.DirectionInbound,
 		MessageType: "text", Body: "contact message", Timestamp: now,
 	}); err != nil {
@@ -363,7 +339,7 @@ func TestRecentContextUsesAITextAndPlaceholders(t *testing.T) {
 	save := func(key, messageType, body, aiText string, at time.Time) {
 		t.Helper()
 		if _, _, err := st.SaveMessage(ctx, domain.Message{
-			CoreKey: key, ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
+			ExternalID: key, ConversationID: "room@chatroom", ChatType: domain.ChatGroup,
 			SenderID: "wxid_user", MessageType: messageType, Direction: domain.DirectionInbound,
 			Body: body, AIText: aiText, Timestamp: at,
 		}); err != nil {
@@ -377,8 +353,8 @@ func TestRecentContextUsesAITextAndPlaceholders(t *testing.T) {
 	// Legacy media row: ai_text empty, raw XML in body. It gets a type-level
 	// placeholder, never its raw body.
 	save("k4", "43", "<msg><videomsg/></msg>", "", base.Add(-time.Minute))
-	// Type 51 is read/status sync and must never reach the context.
-	save("k5", "51", "<sync/>", "", base)
+	// Adapter-level filtering keeps read receipts out of the store entirely;
+	// the store itself no longer knows WeChat numeric codes.
 
 	got, err := st.RecentContext(ctx, "room@chatroom", 10)
 	if err != nil {
@@ -400,7 +376,7 @@ func TestRecentContextTextRowFallsBackToBody(t *testing.T) {
 	st := testStore(t)
 	// A legacy text row has an empty ai_text column and must still be visible.
 	if _, _, err := st.SaveMessage(ctx, domain.Message{
-		CoreKey: "legacy-text", ConversationID: "wxid_user", ChatType: domain.ChatPrivate,
+		ExternalID: "legacy-text", ConversationID: "wxid_user", ChatType: domain.ChatPrivate,
 		SenderID: "wxid_user", MessageType: "text", Direction: domain.DirectionInbound,
 		Body: "老消息正文",
 	}); err != nil {
@@ -490,7 +466,7 @@ func TestMigrateAddsAITextColumnToOldDatabase(t *testing.T) {
 	}
 
 	var stored string
-	if err := st.DB().QueryRowContext(ctx, "SELECT ai_text FROM messages WHERE core_key='old-1'").Scan(&stored); err != nil {
+	if err := st.DB().QueryRowContext(ctx, "SELECT ai_text FROM messages WHERE external_id='old-1'").Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != "" {

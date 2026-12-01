@@ -335,9 +335,8 @@ JSON 值，宿主只存储和回传，不解释。完整字段、能力校验和
 
 **这一步意味着现有 Golem SDK 依赖要从插件运行时里移除。** 平台核心
 （`pluginhost`、`engine`、`store`、`web` 等）已经只依赖
-`internal/pluginabi`；SDK 只留在 `adapters/golemplugin` 的运行时、宿主能力和
-开发桥里。迁移完成后插件进程也改走扩展协议，宿主仓库即可删除
-`third_party/`。
+`internal/pluginabi`；SDK 只留在 `adapters/golemplugin` 的运行时和宿主能力里。
+迁移完成后插件进程也改走扩展协议，宿主仓库即可删除 `third_party/`。
 
 ## 8. 设置页与 UI 贡献
 
@@ -391,8 +390,8 @@ v1 只支持声明式表单：
    保证 engine 不感知扩展是进程内还是进程外。
 3. **微信适配器迁出。** 适配器、Core 客户端、Core 管理、媒体、名称补全
    整体进独立仓库；宿主删除 `adapters/` 和 Golem SDK 依赖。
-4. **注册机制上线。** 本地启动的扩展注册到回环；删除 `devbridge`/`devhost`，
-   开发场景只是“扩展从另一台机器注册”，不再有独立机制。
+4. **注册机制上线。** 本地启动的扩展注册到回环；开发场景只是“扩展从另一台机器
+   注册”，不再有独立开发桥。
 5. **插件 ABI 自有化。** 用本文的 `invoke`/`calls` 替换 go-plugin；
    `echo`/`archive` 转为示例或独立仓库。
 6. **UI 贡献。** 先声明式表单；自定义页面延后。

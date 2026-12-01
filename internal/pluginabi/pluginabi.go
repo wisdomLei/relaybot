@@ -251,16 +251,3 @@ type Invocation struct {
 	Message *Message
 	Owner   bool
 }
-
-// DevSession is one development-bridge attachment as shown by the panel.
-type DevSession struct {
-	ID           string
-	PluginID     string
-	Name         string
-	Version      string
-	HostLabel    string
-	Capabilities []string
-	Commands     []string
-	AttachedAt   time.Time
-	LastActivity time.Time
-}

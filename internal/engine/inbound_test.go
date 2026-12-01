@@ -16,31 +16,38 @@ func TestInboundFromEventPreservesEngineFields(t *testing.T) {
 		},
 		Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_a", Name: "张三"},
 		Message: &channel.Message{
+			Ref:      channel.MessageRef{ChannelID: "wechat:default", ID: "99"},
+			Kind:     channel.MessageKindChat,
 			Segments: channel.TextSegments("你好"),
 			Mentions: []channel.Actor{
 				{ChannelID: "wechat:default", ID: "wxid_bot"},
 			},
-			Native: &channel.NativeMessage{
-				Key: "99", ID: "12", NewID: "99", Type: "1",
-				Raw: `{"type":1}`, ReceiverID: "wxid_bot", ReceiverName: "机器人",
-				QuoteSenderID: "wxid_bot", QuoteText: "原文", RoomName: "测试群",
+			Quote: &channel.Quote{
+				Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_bot"},
+				Text:   "原文",
 			},
+			Passthrough: &channel.Passthrough{Format: "wechat.raw", Data: []byte(`{"type":1}`)},
 		},
 	}
 	incoming, ok := inboundFromEvent(event)
 	if !ok {
 		t.Fatal("event was not converted")
 	}
-	if incoming.ChannelID != "wechat:default" || incoming.EventID != "99" ||
+	if incoming.ChannelID != "wechat:default" || incoming.EventID != "99" || incoming.ExternalID != "99" ||
 		incoming.RoomID != "room@chatroom" || incoming.RoomName != "测试群" {
 		t.Fatalf("inbound = %#v", incoming)
 	}
-	if incoming.CoreID != "12" || incoming.CoreNewID != "99" || incoming.MessageType != "1" ||
-		incoming.QuoteSenderID != "wxid_bot" || incoming.QuoteText != "原文" {
-		t.Fatalf("native fields = %#v", incoming)
+	if incoming.Kind != channel.MessageKindChat || incoming.MessageType != "text" {
+		t.Fatalf("kind = %#v", incoming)
 	}
-	if len(incoming.Remind) != 1 || incoming.Remind[0] != "wxid_bot" {
-		t.Fatalf("mentions = %#v", incoming.Remind)
+	if incoming.Quote == nil || incoming.Quote.Sender.ID != "wxid_bot" || incoming.Quote.Text != "原文" {
+		t.Fatalf("quote = %#v", incoming.Quote)
+	}
+	if incoming.Passthrough == nil || string(incoming.Passthrough.Data) != `{"type":1}` {
+		t.Fatalf("passthrough = %#v", incoming.Passthrough)
+	}
+	if len(incoming.Mentions) != 1 || incoming.Mentions[0].ID != "wxid_bot" {
+		t.Fatalf("mentions = %#v", incoming.Mentions)
 	}
 }
 

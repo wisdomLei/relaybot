@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -193,18 +194,27 @@ func newTestEnv(t *testing.T) *testEnv {
 	eng.SetQuoteReference(sender.id, sender)
 	eng.SetChannelAccount(sender.id, sender)
 	eng.SetDirectory(directory.New(st, engineTestIDs{}))
-	eng.SetLegacyConversationIDs(sender.id)
+	eng.SetRawIdentityChannels(sender.id)
 	return &testEnv{engine: eng, store: st, runner: runner, sender: sender, hub: hub}
+}
+
+func mentionActors(channelID channel.ChannelID, ids []string) []channel.Actor {
+	actors := make([]channel.Actor, 0, len(ids))
+	for _, id := range ids {
+		actors = append(actors, channel.Actor{ChannelID: channelID, ID: id})
+	}
+	return actors
 }
 
 func newGroupMessage(seq int, body string, remind []string) Inbound {
 	timestamp := time.Unix(1700000000+int64(seq), 0)
 	return Inbound{
-		ChannelID: "wechat:default",
-		CoreKey:   fmt.Sprintf("key-%d", seq), CoreID: fmt.Sprint(seq), CoreNewID: fmt.Sprint(seq),
-		Body: body, MessageType: "text", Timestamp: timestamp,
+		ChannelID:  "wechat:default",
+		ExternalID: fmt.Sprintf("key-%d", seq),
+		Body:       body, MessageType: "text", Timestamp: timestamp,
 		ChatType: domain.ChatGroup, RoomID: "room@chatroom", RoomName: "测试群",
-		SenderID: "wxid_user", SenderName: "张三", Remind: remind,
+		SenderID: "wxid_user", SenderName: "张三",
+		Mentions: mentionActors("wechat:default", remind),
 	}
 }
 
@@ -253,7 +263,7 @@ func TestQuotedDecisionQuotesTrigger(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent := env.sender.sentRequests()
-	if len(sent) != 1 || sent[0].ReplyTo == nil || sent[0].ReplyTo.ID != message.CoreNewID {
+	if len(sent) != 1 || sent[0].ReplyTo == nil || sent[0].ReplyTo.ID != message.ExternalID {
 		t.Fatalf("reply was not quoted: %#v", sent)
 	}
 }
@@ -413,10 +423,9 @@ func TestEngineSinkStoresEventMessage(t *testing.T) {
 		},
 		Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_user", Name: "张三"},
 		Message: &channel.Message{
+			Ref:      channel.MessageRef{ChannelID: "wechat:default", ID: "99"},
+			Kind:     channel.MessageKindChat,
 			Segments: channel.TextSegments("普通群消息"),
-			Native: &channel.NativeMessage{
-				Key: "99", ID: "12", NewID: "99", Type: "1",
-			},
 		},
 	}
 	if err := (engineSink{engine: env.engine, ctx: context.Background()}).Submit(context.Background(), event); err != nil {
@@ -424,10 +433,14 @@ func TestEngineSinkStoresEventMessage(t *testing.T) {
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, ok, err := env.store.MessageByCoreRef(context.Background(), "room@chatroom", "99"); err != nil {
+		if stored, err := env.store.SearchMessages(context.Background(), domain.MessageFilter{Limit: 10}); err != nil {
 			t.Fatal(err)
-		} else if ok {
-			return
+		} else {
+			for _, item := range stored {
+				if item.ExternalID == "99" {
+					return
+				}
+			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -683,5 +696,53 @@ func TestAccountStatusUpdatesRegistryAndBlocksSend(t *testing.T) {
 	}
 	if sent := env.sender.sentRequests(); len(sent) != 1 {
 		t.Fatalf("online channel sends = %d, want 1", len(sent))
+	}
+}
+
+type promoteBlobStore struct {
+	promoted string
+}
+
+func (s *promoteBlobStore) Put(context.Context, []byte, channel.BlobMeta) (channel.Blob, error) {
+	return channel.Blob{}, errors.New("unused")
+}
+
+func (s *promoteBlobStore) Open(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("unused")
+}
+
+func (s *promoteBlobStore) Promote(_ context.Context, id string) (channel.Blob, error) {
+	s.promoted = id
+	return channel.Blob{ID: "blob_permanent", Size: 9, MIME: "image/png"}, nil
+}
+
+func TestIngestPromotesStagedBlobBeforeSaving(t *testing.T) {
+	env := newTestEnv(t)
+	blobs := &promoteBlobStore{}
+	env.engine.SetBlobStore(blobs)
+	incoming := Inbound{
+		ChannelID: "wechat:default", ExternalID: "m-media",
+		Kind: channel.MessageKindChat, MessageType: "image",
+		ChatType: "group", RoomID: "room@chatroom", SenderID: "wxid_a",
+		Body: "[图片]", Timestamp: time.Now(),
+		Segments: []channel.Segment{
+			{Type: channel.SegmentText, Text: "[图片]"},
+			{Type: channel.SegmentImage, Media: &channel.Media{
+				Source: channel.MediaSourceBlob, BlobID: "blob_staged",
+			}},
+		},
+	}
+	if _, _, err := env.engine.ingest(context.Background(), incoming); err != nil {
+		t.Fatal(err)
+	}
+	if blobs.promoted != "blob_staged" {
+		t.Fatalf("promoted = %q", blobs.promoted)
+	}
+	messages, err := env.store.SearchMessages(context.Background(), domain.MessageFilter{Limit: 10})
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %#v, %v", messages, err)
+	}
+	if !strings.Contains(messages[0].SegmentsJSON, "blob_permanent") {
+		t.Fatalf("segments = %s", messages[0].SegmentsJSON)
 	}
 }

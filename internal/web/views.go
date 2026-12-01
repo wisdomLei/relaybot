@@ -45,8 +45,6 @@ func navKey(path string) string {
 		return "permissions"
 	case "/settings":
 		return "settings"
-	case "/devbridge":
-		return "devbridge"
 	}
 	if strings.HasPrefix(path, "/plugins/") {
 		return "plugins"

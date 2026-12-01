@@ -94,8 +94,9 @@ func TestAdapterSendQuote(t *testing.T) {
 	})
 	reference := adapter.ReplyReference(channel.Message{
 		Ref: channel.MessageRef{ID: "123"},
-		Native: &channel.NativeMessage{
-			NewID: "123", QuoteSenderID: "wxid_a", QuoteText: "原文",
+		Quote: &channel.Quote{
+			Sender: channel.Actor{ChannelID: adapter.ID(), ID: "wxid_a"},
+			Text:   "原文",
 		},
 	})
 	if reference == nil || reference.ReplyTo == nil || reference.ReplyTo.ID != "123" {
@@ -125,14 +126,10 @@ func TestAdapterRejectsOrphanRestoreData(t *testing.T) {
 	adapter, bodies, _ := testAdapter(t, func(writer http.ResponseWriter, _ *http.Request) {
 		testReceipt(writer)
 	})
-	reference := adapter.ReplyReference(channel.Message{
-		Ref:    channel.MessageRef{ID: "123"},
-		Native: &channel.NativeMessage{NewID: "123"},
-	})
 	_, err := adapter.Send(context.Background(), channel.Outbound{
 		Target:      channel.Conversation{ChannelID: adapter.ID(), ID: "room@chatroom"},
 		Segments:    channel.TextSegments("回复"),
-		RestoreData: reference.RestoreData,
+		RestoreData: json.RawMessage(`{"type":1}`),
 	})
 	if err == nil || !errors.Is(err, channel.ErrUnavailable) {
 		t.Fatalf("orphan restore data error = %v", err)
@@ -453,7 +450,7 @@ func TestAdapterRecallRejectsMissingReceipt(t *testing.T) {
 
 func TestTranslateIncomingMessage(t *testing.T) {
 	event, ok := Translate(core.Incoming{
-		CoreKey: "99", CoreNewID: "99", CoreID: "12", MessageType: "1",
+		CoreNewID: "99", MessageType: "1",
 		Body: "@机器人 你好", ChatType: "group", RoomID: "room@chatroom",
 		SenderID: "wxid_a", SenderName: "张三", Remind: []string{"wxid_bot"},
 		QuoteSenderID: "wxid_bot", Timestamp: time.Unix(1700000000, 0),
@@ -485,10 +482,11 @@ func TestTranslateSkipsReceiptsAndKeepsSystemMessages(t *testing.T) {
 	}
 	event, ok := Translate(core.Incoming{
 		MessageType: "10002", Body: "你撤回了一条消息", SenderID: "wxid_a",
-		Timestamp: time.Unix(1700000000, 0),
+		Timestamp: time.Unix(1700000000, 0), RawJSON: `{"type":10002}`,
 	}, core.Account{})
 	if !ok || event.Type != channel.EventMessageCreated || event.Message == nil ||
-		event.Message.Native == nil || event.Message.Native.Type != "10002" {
+		event.Message.Kind != channel.MessageKindSystem ||
+		event.Message.Passthrough == nil || event.Message.Passthrough.Format != "wechat.raw" {
 		t.Fatalf("system event = %#v, %v", event, ok)
 	}
 }
@@ -587,14 +585,22 @@ func TestAdapterAccountAndCapabilities(t *testing.T) {
 	if caps.Send.Text.Support != channel.Supported ||
 		caps.Send.Mention.Support != channel.Conditional ||
 		caps.Send.Reply.Support != channel.Supported ||
-		caps.Send.Image.Support != channel.Conditional ||
+		caps.Send.Image.Support != channel.Supported ||
 		caps.Send.PassThrough.Support != channel.Unsupported ||
 		caps.Session.RecallOwn.Support != channel.Supported {
 		t.Fatalf("capabilities = %#v", caps)
 	}
 	if constraints := caps.Send.Image.Constraints; constraints == nil ||
-		len(constraints.MediaSources) != 1 || constraints.MediaSources[0] != channel.MediaSourceURL {
+		len(constraints.MediaSources) != 2 ||
+		constraints.MediaSources[0] != channel.MediaSourceURL ||
+		constraints.MediaSources[1] != channel.MediaSourceBlob {
 		t.Fatalf("image constraints = %#v", constraints)
+	}
+	if caps.Receive.Image.Support != channel.Conditional ||
+		caps.Receive.Voice.Support != channel.Conditional ||
+		caps.Receive.File.Support != channel.Unsupported ||
+		caps.Receive.Video.Support != channel.Unsupported {
+		t.Fatalf("receive capabilities = %#v", caps.Receive)
 	}
 	if caps.Manage.Invite.Support != channel.Conditional ||
 		caps.Manage.SetAdmin.Support != channel.Conditional ||
@@ -627,5 +633,91 @@ func TestReceiptIDFallsBackToClientID(t *testing.T) {
 	}
 	if got := receiptID(core.Receipt{}); got != "" {
 		t.Fatalf("empty receipt id = %q", got)
+	}
+}
+
+type fakeBlobStore struct {
+	data []byte
+	meta channel.BlobMeta
+}
+
+func (s *fakeBlobStore) Put(_ context.Context, data []byte, meta channel.BlobMeta) (channel.Blob, error) {
+	s.data = append([]byte(nil), data...)
+	s.meta = meta
+	return channel.Blob{ID: "blob_0123456789abcdef0123456789abcdef", Name: meta.Name, MIME: meta.MIME, Size: int64(len(data))}, nil
+}
+
+func (s *fakeBlobStore) Open(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader(string(s.data))), nil
+}
+
+func TestTranslateStagesInboundImageAsBlob(t *testing.T) {
+	imageBytes := []byte("\x89PNG\r\n\x1a\nfixture")
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "image/png")
+		_, _ = writer.Write(imageBytes)
+	}))
+	defer server.Close()
+	client := core.NewClientWithHTTP(server.URL, "token", server.Client(), server.Client())
+	store := &fakeBlobStore{}
+	event, ok := translateMessage(context.Background(), client, store, core.Incoming{
+		CoreNewID: "99", MessageType: "3", SenderID: "wxid_a",
+		Timestamp: time.Unix(1700000000, 0),
+		RawJSON:   `{"content":"<msg><img cdnbigimgurl=\"file-id\" aeskey=\"key\" length=\"8\"/></msg>","type":3}`,
+	}, core.Account{})
+	if !ok || event.Message == nil {
+		t.Fatalf("event = %#v, %v", event, ok)
+	}
+	if string(store.data) != string(imageBytes) || store.meta.MIME != "image/png" {
+		t.Fatalf("staged = %q, %#v", store.data, store.meta)
+	}
+	var text, image *channel.Segment
+	for index := range event.Message.Segments {
+		switch event.Message.Segments[index].Type {
+		case channel.SegmentText:
+			text = &event.Message.Segments[index]
+		case channel.SegmentImage:
+			image = &event.Message.Segments[index]
+		}
+	}
+	if text == nil || text.Text != "[图片]" {
+		t.Fatalf("text segment = %#v", text)
+	}
+	if image == nil || image.Media == nil || image.Media.Source != channel.MediaSourceBlob ||
+		image.Media.BlobID != "blob_0123456789abcdef0123456789abcdef" ||
+		image.Media.Size != int64(len(imageBytes)) || image.Media.MIME != "image/png" {
+		t.Fatalf("image segment = %#v", image)
+	}
+}
+
+func TestTranslateStagesInboundVoiceAsBlob(t *testing.T) {
+	voiceBytes := []byte("#!SILK_V3fixture")
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "audio/silk")
+		_, _ = writer.Write(voiceBytes)
+	}))
+	defer server.Close()
+	client := core.NewClientWithHTTP(server.URL, "token", server.Client(), server.Client())
+	store := &fakeBlobStore{}
+	event, ok := translateMessage(context.Background(), client, store, core.Incoming{
+		CoreNewID: "99", MessageType: "34", SenderID: "wxid_a",
+		Timestamp: time.Unix(1700000000, 0),
+		RawJSON:   `{"content":"<msg><voicemsg length=\"17\" voicelength=\"2400\" voiceformat=\"4\"/></msg>","type":34}`,
+	}, core.Account{})
+	if !ok || event.Message == nil {
+		t.Fatalf("event = %#v, %v", event, ok)
+	}
+	if string(store.data) != string(voiceBytes) || store.meta.MIME != "audio/silk" {
+		t.Fatalf("staged = %q, %#v", store.data, store.meta)
+	}
+	var voice *channel.Segment
+	for index := range event.Message.Segments {
+		if event.Message.Segments[index].Type == channel.SegmentVoice {
+			voice = &event.Message.Segments[index]
+		}
+	}
+	if voice == nil || voice.Media == nil || voice.Media.Source != channel.MediaSourceBlob ||
+		voice.Media.Duration != 2 || voice.Media.Format != "4" {
+		t.Fatalf("voice segment = %#v", voice)
 	}
 }

@@ -62,9 +62,9 @@ type PluginGroupPolicy struct {
 
 type Message struct {
 	ID               int64
-	CoreKey          string
-	CoreID           string
-	CoreNewID        string
+	ChannelID        string
+	ExternalID       string
+	EventID          string
 	ConversationID   string
 	ConversationName string
 	ChatType         string
@@ -72,14 +72,18 @@ type Message struct {
 	SenderID         string
 	SenderName       string
 	Direction        string
+	Kind             string
 	MessageType      string
 	Body             string
 	AIText           string
-	RawJSON          string
+	SegmentsJSON     string
+	PassthroughJSON  string
+	ReplyToID        string
 	Timestamp        time.Time
 	Mentioned        bool
 	QuotedBot        bool
-	QuoteTarget      string
+	QuoteSender      string
+	QuoteText        string
 	SendResult       string
 	Ignored          bool
 	IgnoreReason     string
@@ -429,6 +433,7 @@ type ManifestKeyword struct {
 }
 
 type MessageFilter struct {
+	ChannelID      string
 	ConversationID string
 	SenderID       string
 	Query          string
