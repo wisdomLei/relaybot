@@ -26,6 +26,7 @@ import (
 	"relaybot/internal/dispatch"
 	"relaybot/internal/domain"
 	"relaybot/internal/extserver"
+	"relaybot/internal/hostlimits"
 	"relaybot/internal/jsonschema"
 	"relaybot/internal/pluginrunner"
 	"relaybot/internal/store"
@@ -90,7 +91,7 @@ func New(st *store.Store, table *dispatch.Table, hub *channelhub.Hub,
 		tools:        make(map[string]map[string]protocol.ToolDescriptor),
 		since:        make(map[string]time.Time),
 		now:          time.Now,
-		deliverTTL:   2 * time.Minute,
+		deliverTTL:   hostlimits.HostDeliveryTTLMs * time.Millisecond,
 		shutdownWait: pluginShutdownWait,
 	}
 }

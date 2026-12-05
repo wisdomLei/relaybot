@@ -268,9 +268,26 @@ type RegisterResponse struct {
 	Limits           Limits `json:"limits"`
 }
 
+// Manifest identifier rules. They are exported as strings because the plugin
+// SDK generates its JSON Schema from them (`relaybot spec --json`); the host
+// compiles the same text below, so the two cannot drift.
+const (
+	// PluginIDPattern is every manifest id: 2..64 characters, initial
+	// lowercase letter or digit, then lowercase letters, digits, dot,
+	// underscore or hyphen.
+	PluginIDPattern = `^[a-z0-9][a-z0-9._-]{1,63}$`
+	// ToolNamePattern is every tool name: 1..64 characters, same alphabet as
+	// a plugin id.
+	ToolNamePattern = `^[a-z0-9][a-z0-9._-]{0,63}$`
+)
+
+// ReservedTriggers are trigger tokens the host owns; a plugin may not declare
+// them.
+var ReservedTriggers = []string{"bot", "/bot"}
+
 var (
-	manifestID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
-	toolName   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	manifestID = regexp.MustCompile(PluginIDPattern)
+	toolName   = regexp.MustCompile(ToolNamePattern)
 	eventNames = map[string]bool{
 		"message.created":  true,
 		"message.recalled": true,
@@ -443,8 +460,10 @@ func (m Manifest) validatePlugin() error {
 		if strings.ContainsFunc(trigger, unicode.IsSpace) {
 			return fmt.Errorf("protocol: trigger %q must be a single token", trigger)
 		}
-		if trigger == "bot" || trigger == "/bot" {
-			return fmt.Errorf("protocol: trigger %q is reserved by the host", trigger)
+		for _, reserved := range ReservedTriggers {
+			if trigger == reserved {
+				return fmt.Errorf("protocol: trigger %q is reserved by the host", trigger)
+			}
 		}
 	}
 	seen := make(map[string]bool, len(m.Tools))
