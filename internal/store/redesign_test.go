@@ -30,63 +30,6 @@ func TestQueryReadOnlyRejectsWritesAndMultipleStatements(t *testing.T) {
 	}
 }
 
-func TestEffectivePoliciesInheritTriState(t *testing.T) {
-	ctx := context.Background()
-	st := testStore(t)
-	if err := st.UpsertPlugin(ctx, domain.Plugin{ID: "demo", Name: "Demo", Version: "1.0.0"}); err != nil {
-		t.Fatal(err)
-	}
-	on, off := true, false
-	if err := st.SetPluginPolicyOverride(ctx, "demo", "", &on, domain.MentionRequire); err != nil {
-		t.Fatal(err)
-	}
-	// A group row with enabled=NULL and mention=inherit follows both defaults.
-	if err := st.SetPluginPolicyOverride(ctx, "demo", "room@chatroom", nil, domain.MentionInherit); err != nil {
-		t.Fatal(err)
-	}
-	policy, found, err := st.GetPluginPolicy(ctx, "demo", "room@chatroom")
-	if err != nil || !found {
-		t.Fatalf("group policy not found: %v", err)
-	}
-	if policy.EnabledSet {
-		t.Fatal("group row must record that enabled follows the default")
-	}
-	policies, err := st.EffectivePluginPolicies(ctx, "room@chatroom")
-	if err != nil {
-		t.Fatal(err)
-	}
-	effective := policies["demo"]
-	if !effective.Enabled || effective.Mention != domain.MentionRequire {
-		t.Fatalf("inherited policy = %#v", effective)
-	}
-
-	// Flipping the default flips every inheriting group.
-	if err := st.SetPluginPolicyOverride(ctx, "demo", "", &off, domain.MentionNever); err != nil {
-		t.Fatal(err)
-	}
-	policies, err = st.EffectivePluginPolicies(ctx, "room@chatroom")
-	if err != nil {
-		t.Fatal(err)
-	}
-	effective = policies["demo"]
-	if effective.Enabled || effective.Mention != domain.MentionNever {
-		t.Fatalf("policy after default flip = %#v", effective)
-	}
-
-	// An explicit group value wins over the default.
-	if err := st.SetPluginPolicyOverride(ctx, "demo", "room@chatroom", &on, domain.MentionRequire); err != nil {
-		t.Fatal(err)
-	}
-	policies, err = st.EffectivePluginPolicies(ctx, "room@chatroom")
-	if err != nil {
-		t.Fatal(err)
-	}
-	effective = policies["demo"]
-	if !effective.Enabled || effective.Mention != domain.MentionRequire {
-		t.Fatalf("explicit group policy = %#v", effective)
-	}
-}
-
 func TestMessageFiltersMatchResolvedNames(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)

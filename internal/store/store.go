@@ -104,6 +104,23 @@ CREATE TABLE IF NOT EXISTS settings (
 	updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS plugin_access (
+	plugin_id TEXT PRIMARY KEY,
+	mode TEXT NOT NULL,
+	data_scope TEXT NOT NULL DEFAULT 'scoped',
+	send_scope TEXT NOT NULL DEFAULT 'scoped',
+	requested_data_scope TEXT NOT NULL DEFAULT '',
+	requested_send_scope TEXT NOT NULL DEFAULT '',
+	scope_decided_at TEXT NOT NULL DEFAULT '',
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_access_scopes (
+	plugin_id TEXT NOT NULL,
+	scoped_conversation_id TEXT NOT NULL,
+	PRIMARY KEY (plugin_id, scoped_conversation_id)
+);
+
 CREATE TABLE IF NOT EXISTS admins (
 	username TEXT PRIMARY KEY,
 	password_hash TEXT NOT NULL,
@@ -124,7 +141,6 @@ CREATE TABLE IF NOT EXISTS conversations (
 	id TEXT PRIMARY KEY,
 	chat_type TEXT NOT NULL,
 	title TEXT NOT NULL DEFAULT '',
-	no_mention INTEGER NOT NULL DEFAULT 0,
 	created_at TEXT NOT NULL,
 	updated_at TEXT NOT NULL
 );
@@ -162,12 +178,20 @@ CREATE TABLE IF NOT EXISTS messages (
 	ai_text TEXT NOT NULL DEFAULT '',
 	segments_json TEXT NOT NULL DEFAULT '',
 	passthrough_json TEXT NOT NULL DEFAULT '',
+	mentions_json TEXT NOT NULL DEFAULT '[]',
+	quote_json TEXT NOT NULL DEFAULT '',
+	restore_data TEXT NOT NULL DEFAULT '',
 	reply_to_id TEXT NOT NULL DEFAULT '',
 	timestamp TEXT NOT NULL,
 	mentioned INTEGER NOT NULL DEFAULT 0,
 	quoted_bot INTEGER NOT NULL DEFAULT 0,
 	quote_sender TEXT NOT NULL DEFAULT '',
 	quote_text TEXT NOT NULL DEFAULT '',
+	triggered_plugin TEXT NOT NULL DEFAULT '',
+	recalled INTEGER NOT NULL DEFAULT 0,
+	recalled_at TEXT NOT NULL DEFAULT '',
+	recalled_by TEXT NOT NULL DEFAULT '',
+	recall_reason TEXT NOT NULL DEFAULT '',
 	send_result TEXT NOT NULL DEFAULT '',
 	ignored INTEGER NOT NULL DEFAULT 0,
 	ignore_reason TEXT NOT NULL DEFAULT '',
@@ -180,129 +204,14 @@ CREATE INDEX IF NOT EXISTS idx_messages_sender_time ON messages(sender_id, times
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_ignored ON messages(ignored, timestamp DESC);
 
-CREATE TABLE IF NOT EXISTS plugins (
-	id TEXT PRIMARY KEY,
-	name TEXT NOT NULL,
-	description TEXT NOT NULL DEFAULT '',
-	author TEXT NOT NULL DEFAULT '',
-	version TEXT NOT NULL,
-	install_dir TEXT NOT NULL,
-	executable TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	manifest_json TEXT NOT NULL DEFAULT '',
-	descriptor_json TEXT NOT NULL DEFAULT '',
-	enabled INTEGER NOT NULL DEFAULT 0,
-	builtin INTEGER NOT NULL DEFAULT 0,
-	system INTEGER NOT NULL DEFAULT 0,
-	sort_order INTEGER NOT NULL DEFAULT 0,
-	timeout_seconds INTEGER NOT NULL DEFAULT 15,
-	concurrency INTEGER NOT NULL DEFAULT 4,
-	status TEXT NOT NULL DEFAULT 'stopped',
-	last_error TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS pending_message_recalls (
+	channel_id TEXT NOT NULL,
+	external_id TEXT NOT NULL,
+	recalled_at TEXT NOT NULL,
+	recalled_by TEXT NOT NULL DEFAULT '',
+	recall_reason TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (channel_id, external_id)
 );
-CREATE INDEX IF NOT EXISTS idx_plugins_order ON plugins(sort_order, id);
-
-CREATE TABLE IF NOT EXISTS plugin_versions (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	plugin_id TEXT NOT NULL,
-	version TEXT NOT NULL,
-	install_dir TEXT NOT NULL,
-	executable TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	manifest_json TEXT NOT NULL DEFAULT '',
-	active INTEGER NOT NULL DEFAULT 0,
-	installed_at TEXT NOT NULL,
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_versions_plugin ON plugin_versions(plugin_id, installed_at DESC);
-
-CREATE TABLE IF NOT EXISTS plugin_keywords (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	plugin_id TEXT NOT NULL,
-	keyword TEXT NOT NULL,
-	alias TEXT NOT NULL DEFAULT '',
-	sort_order INTEGER NOT NULL DEFAULT 0,
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_keywords_plugin ON plugin_keywords(plugin_id, sort_order, id);
-
-CREATE TABLE IF NOT EXISTS plugin_commands (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	plugin_id TEXT NOT NULL,
-	root TEXT NOT NULL,
-	aliases_json TEXT NOT NULL DEFAULT '[]',
-	scope TEXT NOT NULL DEFAULT 'user',
-	schema_json TEXT NOT NULL DEFAULT '',
-	path_json TEXT NOT NULL DEFAULT '[]',
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_commands_plugin ON plugin_commands(plugin_id, id);
-
-CREATE TABLE IF NOT EXISTS plugin_configs (
-	plugin_id TEXT PRIMARY KEY,
-	config_json TEXT NOT NULL DEFAULT '{}',
-	updated_at TEXT NOT NULL,
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-
-CREATE TABLE IF NOT EXISTS acl_rules (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	plugin_id TEXT NOT NULL,
-	effect TEXT NOT NULL,
-	scope TEXT NOT NULL,
-	group_id TEXT NOT NULL DEFAULT '',
-	subject TEXT NOT NULL DEFAULT '',
-	created_at TEXT NOT NULL,
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_acl_plugin ON acl_rules(plugin_id, scope, group_id);
-
-CREATE TABLE IF NOT EXISTS local_roles (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	group_id TEXT NOT NULL,
-	username TEXT NOT NULL,
-	role_name TEXT NOT NULL,
-	created_at TEXT NOT NULL,
-	UNIQUE (group_id, username, role_name)
-);
-CREATE INDEX IF NOT EXISTS idx_local_roles_user ON local_roles(group_id, username);
-
-CREATE TABLE IF NOT EXISTS plugin_group_policies (
-	plugin_id TEXT NOT NULL,
-	group_id TEXT NOT NULL DEFAULT '',
-	enabled INTEGER NOT NULL DEFAULT 1,
-	mention TEXT NOT NULL DEFAULT 'inherit',
-	updated_at TEXT NOT NULL,
-	PRIMARY KEY (plugin_id, group_id),
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_group_policies_group ON plugin_group_policies(group_id);
-
-CREATE TABLE IF NOT EXISTS plugin_admins (
-	plugin_id TEXT NOT NULL,
-	group_id TEXT NOT NULL,
-	username TEXT NOT NULL,
-	created_at TEXT NOT NULL,
-	PRIMARY KEY (plugin_id, group_id, username),
-	FOREIGN KEY (plugin_id) REFERENCES plugins(id) ON DELETE CASCADE
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_admins_user ON plugin_admins(username, group_id);
-
-CREATE TABLE IF NOT EXISTS plugin_calls (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	plugin_id TEXT NOT NULL,
-	trace_id TEXT NOT NULL DEFAULT '',
-	kind TEXT NOT NULL,
-	conversation_id TEXT NOT NULL DEFAULT '',
-	sender_id TEXT NOT NULL DEFAULT '',
-	started_at TEXT NOT NULL,
-	duration_ms INTEGER NOT NULL DEFAULT 0,
-	outcome TEXT NOT NULL,
-	error TEXT NOT NULL DEFAULT ''
-);
-CREATE INDEX IF NOT EXISTS idx_plugin_calls_plugin_time ON plugin_calls(plugin_id, started_at DESC);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -313,6 +222,57 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_logs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS plugin_capabilities (
+	plugin_id TEXT NOT NULL,
+	capability TEXT NOT NULL,
+	granted INTEGER NOT NULL DEFAULT 0,
+	requested_at TEXT NOT NULL,
+	decided_at TEXT,
+	PRIMARY KEY (plugin_id, capability)
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_capabilities_pending ON plugin_capabilities(decided_at, plugin_id);
+
+CREATE TABLE IF NOT EXISTS plugin_config (
+	plugin_id TEXT PRIMARY KEY,
+	values_json TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS plugin_installations (
+	plugin_id TEXT PRIMARY KEY,
+	version TEXT NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	entry TEXT NOT NULL,
+	args_json TEXT NOT NULL DEFAULT '[]',
+	env_json TEXT NOT NULL DEFAULT '{}',
+	autostart INTEGER NOT NULL DEFAULT 0,
+	manifest_json TEXT NOT NULL,
+	package_hash TEXT NOT NULL DEFAULT '',
+	executable_hash TEXT NOT NULL DEFAULT '',
+	installed_at TEXT NOT NULL,
+	runtime TEXT NOT NULL DEFAULT 'process',
+	engine TEXT NOT NULL DEFAULT '',
+	limits_json TEXT NOT NULL DEFAULT '{}',
+	permissions_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS adapter_installations (
+	adapter_id TEXT PRIMARY KEY,
+	version TEXT NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	entry TEXT NOT NULL,
+	args_json TEXT NOT NULL DEFAULT '[]',
+	env_json TEXT NOT NULL DEFAULT '{}',
+	autostart INTEGER NOT NULL DEFAULT 0,
+	manifest_json TEXT NOT NULL,
+	package_hash TEXT NOT NULL DEFAULT '',
+	executable_hash TEXT NOT NULL DEFAULT '',
+	platform_os TEXT NOT NULL DEFAULT '',
+	platform_arch TEXT NOT NULL DEFAULT '',
+	private_json TEXT NOT NULL DEFAULT '[]',
+	installed_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS error_logs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -327,6 +287,13 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)
+	}
+	// The per-request approval model is gone: capabilities are decided once in
+	// the panel. Drop the tables so no stale grants or pending requests survive.
+	for _, table := range []string{"plugin_permissions", "plugin_permission_requests"} {
+		if _, err := s.db.ExecContext(ctx, `DROP TABLE IF EXISTS `+quoteIdentifier(table)); err != nil {
+			return fmt.Errorf("drop %s: %w", table, err)
+		}
 	}
 	if legacyMessages {
 		if _, err := s.db.ExecContext(ctx, `
@@ -350,15 +317,6 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_
 			return fmt.Errorf("drop legacy messages: %w", err)
 		}
 	}
-	if err := s.ensureColumn(ctx, "plugins", "builtin", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	if err := s.ensureColumn(ctx, "plugins", "system", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
-	if err := s.ensureColumn(ctx, "conversations", "no_mention", "INTEGER NOT NULL DEFAULT 0"); err != nil {
-		return err
-	}
 	// ai_text is the AI-facing readable form of a message. Old databases get
 	// the column with an empty default: text rows fall back to body at read
 	// time and non-text rows are skipped until the engine backfills them.
@@ -374,16 +332,65 @@ INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_
 	if err := s.ensureColumn(ctx, "room_members", "nickname", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	if err := s.ensureColumn(ctx, "plugin_commands", "schema_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err := s.ensureColumn(ctx, "messages", "triggered_plugin", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	if err := s.ensureColumn(ctx, "plugin_commands", "path_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+	// RestoreData is required to recall a message later (the WeChat adapter
+	// keeps its Core receipt there), so it must survive a host restart.
+	if err := s.ensureColumn(ctx, "messages", "restore_data", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	// enabled_set distinguishes "explicitly enabled/disabled" from "follow the
-	// plugin-wide switch". Old rows are explicit, preserving existing behaviour.
-	if err := s.ensureColumn(ctx, "plugin_group_policies", "enabled_set", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+	for _, column := range []struct {
+		name string
+		kind string
+	}{
+		{"recalled", "INTEGER NOT NULL DEFAULT 0"},
+		{"recalled_at", "TEXT NOT NULL DEFAULT ''"},
+		{"recalled_by", "TEXT NOT NULL DEFAULT ''"},
+		{"recall_reason", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn(ctx, "messages", column.name, column.kind); err != nil {
+			return err
+		}
+	}
+	// Mention and full-quote relationships are new; old rows keep the empty
+	// defaults and history falls back to quote_sender / quote_text.
+	if err := s.ensureColumn(ctx, "messages", "mentions_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return err
+	}
+	if err := s.ensureColumn(ctx, "messages", "quote_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// Data and send scopes were added after conversation delivery access.
+	for _, column := range []struct {
+		table string
+		name  string
+		kind  string
+	}{
+		{"plugin_access", "data_scope", "TEXT NOT NULL DEFAULT 'scoped'"},
+		{"plugin_access", "send_scope", "TEXT NOT NULL DEFAULT 'scoped'"},
+		{"plugin_access", "requested_data_scope", "TEXT NOT NULL DEFAULT ''"},
+		{"plugin_access", "requested_send_scope", "TEXT NOT NULL DEFAULT ''"},
+		{"plugin_access", "scope_decided_at", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.ensureColumn(ctx, column.table, column.name, column.kind); err != nil {
+			return err
+		}
+	}
+	// Script plugin runtime metadata. Old rows keep the process defaults, so a
+	// database written before script plugins existed stays readable.
+	for _, column := range []struct {
+		name string
+		kind string
+	}{
+		{"runtime", "TEXT NOT NULL DEFAULT 'process'"},
+		{"engine", "TEXT NOT NULL DEFAULT ''"},
+		{"limits_json", "TEXT NOT NULL DEFAULT '{}'"},
+		{"permissions_json", "TEXT NOT NULL DEFAULT '{}'"},
+	} {
+		if err := s.ensureColumn(ctx, "plugin_installations", column.name, column.kind); err != nil {
+			return err
+		}
 	}
 	return nil
 }

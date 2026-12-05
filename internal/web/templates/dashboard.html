@@ -2,67 +2,109 @@
 <div class="page-head">
   <div>
     <h1>总览</h1>
-    <div class="sub">渠道状态、消息流量与插件运行状态</div>
+    <div class="sub">宿主、渠道与插件的运行状态</div>
+  </div>
+  <div class="page-head-actions">
+    <a class="btn sm" href="/adapters">适配器详情</a>
+    <a class="btn sm" href="/plugins">插件详情</a>
   </div>
 </div>
 {{template "flash" .}}
 
 <div class="stat-grid">
   <div class="stat">
-    <div class="label">在线渠道</div>
-    <div class="value">{{.ChannelsOnline}} / {{len .Channels}}</div>
-    <div class="note">状态由适配器上报</div>
+    <div class="label">宿主</div>
+    <div class="value"><span class="status-dot on">运行中</span></div>
+    <div class="note">v{{.Host.Version}} · 已运行 {{.Host.Uptime}}</div>
   </div>
   <div class="stat">
-    <div class="label">消息总数</div>
-    <div class="value">{{.Stats.TotalMessages}}</div>
-    <div class="note">入站 {{.Stats.Inbound}} · 出站 {{.Stats.Outbound}} · 忽略 {{.Stats.Ignored}}</div>
-  </div>
-  <div class="stat">
-    <div class="label">会话 / 联系人</div>
-    <div class="value">{{.Stats.Conversations}} / {{.Stats.Contacts}}</div>
-    <div class="note">插件调用 {{.Stats.PluginCalls}} 次</div>
+    <div class="label">渠道</div>
+    <div class="value"><span data-status-channels>{{.ChannelsOnline}} / {{.ChannelsTotal}}</span></div>
+    <div class="note">在线 / 已注册，状态由适配器上报</div>
   </div>
   <div class="stat">
     <div class="label">插件</div>
-    <div class="value">{{.PluginCount}}</div>
-    <div class="note">个已注册</div>
+    <div class="value"><span data-status-plugins>{{.PluginsOnline}}</span></div>
+    <div class="note">当前在线插件进程</div>
   </div>
 </div>
 
-<div class="grid-2">
+<div class="card">
+  <div class="card-head"><h2>宿主状态</h2></div>
+  <table>
+    <tr><th class="narrow">项目</th><th>值</th></tr>
+    <tr><td class="narrow">版本</td><td class="mono">v{{.Host.Version}}</td></tr>
+    <tr><td class="narrow">启动时间</td><td>{{timefmt .Host.StartedAt}}</td></tr>
+    <tr><td class="narrow">已运行</td><td data-status-uptime>{{.Host.Uptime}}</td></tr>
+    <tr><td class="narrow">控制台监听</td><td class="mono">{{.Host.ListenAddr}}{{if .Host.BindLAN}} <span class="badge warn">内网可达</span>{{end}}</td></tr>
+    <tr><td class="narrow">扩展协议</td><td>{{if .Host.ExtensionEnabled}}<span class="badge ok"><span class="dot"></span>已启用</span> <span class="muted mono">/v1</span>{{else}}<span class="badge muted">未启用</span>{{end}}</td></tr>
+  </table>
+</div>
+
+<div class="grid-2" data-status-region>
   <div class="card">
-    <div class="card-head"><h2>渠道状态</h2></div>
-    {{if .Channels}}
-    <table>
-      <tr><th>渠道</th><th>账号</th><th>状态</th><th>说明</th><th>自</th></tr>
-      {{range .Channels}}
-      <tr>
-        <td class="mono">{{.ID}}</td>
-        <td>{{if .Account}}{{.Account}}{{else}}—{{end}}</td>
-        <td><span class="badge {{if eq .State "online"}}ok{{else}}warn{{end}}"><span class="dot"></span>{{.StateLabel}}</span></td>
-        <td class="muted">{{if .Reason}}{{.Reason}}{{else}}—{{end}}</td>
+    <div class="card-head">
+      <h2>渠道状态</h2>
+      <span class="muted">共 {{.ChannelsTotal}} 个渠道</span>
+    </div>
+    {{if .ChannelRows}}
+    <table data-status-channels-table>
+      <tr><th>适配器</th><th>渠道</th><th>机器人账号</th><th>状态</th><th>自</th></tr>
+      {{range .ChannelRows}}
+      <tr data-channel-id="{{.ID}}">
+        <td>
+          {{if .AdapterName}}{{.AdapterName}}{{else}}<span class="muted">未知</span>{{end}}
+          {{if .AdapterID}}<div class="muted mono">{{.AdapterID}}</div>{{end}}
+        </td>
+        <td>
+          {{.Name}}
+          <div class="muted mono">{{.ID}}</div>
+        </td>
+        <td>{{if .Account}}{{.Account}}{{else}}<span class="muted">—</span>{{end}}</td>
+        <td>
+          <span class="badge {{if eq .State "online"}}ok{{else if eq .State ""}}muted{{else}}warn{{end}}"><span class="dot"></span>{{.StateLabel}}</span>
+          {{if .Reason}}<div class="muted">{{.Reason}}</div>{{end}}
+        </td>
         <td class="muted mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</td>
       </tr>
       {{end}}
     </table>
     {{else}}
-    <p class="muted">尚无渠道上报状态。适配器启动后会通过 <span class="mono">account.status</span> 事件上报。</p>
-    {{end}}
-    {{if .AdapterPages}}
-    <p class="muted">适配器管理：{{range .AdapterPages}}<a class="btn sm" href="{{.Path}}">{{.Title}}</a> {{end}}</p>
+    <div class="empty">
+      <strong>还没有渠道</strong>
+      启动适配器进程后，它会通过扩展协议注册渠道并上报账号状态。
+    </div>
     {{end}}
   </div>
 
   <div class="card">
-    <div class="card-head"><h2>运行环境</h2></div>
-    <table>
-      <tr><th class="narrow">项目</th><th>值</th></tr>
-      <tr><td class="narrow">监听</td><td class="mono">仅回环地址</td></tr>
-      <tr><td class="narrow">宿主版本</td><td class="mono">v{{.Version}}</td></tr>
-      <tr><td class="narrow">插件</td><td>{{.PluginCount}} 个已注册</td></tr>
-      <tr><td class="narrow">状态接口</td><td class="mono">/api/status</td></tr>
+    <div class="card-head">
+      <h2>插件状态</h2>
+      <a class="btn sm ghost" href="/plugins">查看全部</a>
+    </div>
+    {{if .Plugins}}
+    <table data-status-plugins-table>
+      <tr><th>插件</th><th>触发</th><th>访问模式</th><th>工具</th><th>上线</th></tr>
+      {{range .Plugins}}
+      <tr data-plugin-id="{{.ID}}">
+        <td>
+          {{.DisplayName}}
+          <div class="muted mono">{{.ID}}</div>
+        </td>
+        <td>{{if .Trigger}}<span class="mono">{{.Trigger}}</span>{{else if .Events}}<span class="muted">观察者</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td>{{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span>{{else}}<span class="chip">黑名单</span>{{end}}</td>
+        <td>{{len .Tools}}</td>
+        <td class="muted mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</td>
+      </tr>
+      {{end}}
     </table>
+    {{else}}
+    <div class="empty">
+      <strong>没有插件在线</strong>
+      插件进程启动后会注册到这里。
+    </div>
+    {{end}}
   </div>
 </div>
+<script src="/assets/status-poll.js?v={{.Version}}" defer></script>
 {{template "foot" .}}{{end}}

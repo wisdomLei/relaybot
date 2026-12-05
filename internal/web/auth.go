@@ -2,14 +2,13 @@ package web
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"time"
-	"relaybot/internal/pluginhost"
+
 	"relaybot/internal/security"
 	"relaybot/internal/store"
 )
@@ -66,50 +65,28 @@ func (s *Server) auth(next authedHandler) http.HandlerFunc {
 				http.Error(w, "origin rejected", http.StatusForbidden)
 				return
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
-			if err := r.ParseForm(); err != nil {
-				http.Error(w, "invalid form", http.StatusBadRequest)
-				return
+			installPath := strings.HasPrefix(r.URL.Path, "/plugins/install") ||
+				strings.HasPrefix(r.URL.Path, "/adapters/install")
+			if installPath &&
+				strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+				// Package uploads are far larger than a form. ParseMultipartForm
+				// keeps small parts in memory and large ones in temp files.
+				r.Body = http.MaxBytesReader(w, r.Body, 256<<20)
+				if err := r.ParseMultipartForm(8 << 20); err != nil {
+					http.Error(w, "invalid multipart form", http.StatusBadRequest)
+					return
+				}
+			} else {
+				r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+				if err := r.ParseForm(); err != nil {
+					http.Error(w, "invalid form", http.StatusBadRequest)
+					return
+				}
 			}
 			if !security.EqualToken(r.FormValue("csrf"), session.CSRF) {
 				http.Error(w, "csrf token mismatch", http.StatusForbidden)
 				return
 			}
-		}
-		next(w, r, session)
-	}
-}
-
-// authUpload authenticates multipart uploads. The regular auth middleware calls
-// ParseForm, which does not read multipart bodies, so uploads need their own
-// wrapper with a larger body limit and a CSRF check after parsing.
-func (s *Server) authUpload(next authedHandler) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		session, ok := s.session(r)
-		if !ok {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		if !sameOrigin(r) {
-			http.Error(w, "origin rejected", http.StatusForbidden)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, pluginhost.MaxPluginUploadBytes)
-		if err := r.ParseMultipartForm(8 << 20); err != nil {
-			var maxErr *http.MaxBytesError
-			if errors.As(err, &maxErr) {
-				http.Error(w, "upload too large", http.StatusRequestEntityTooLarge)
-				return
-			}
-			http.Error(w, "invalid upload", http.StatusBadRequest)
-			return
-		}
-		if r.MultipartForm != nil {
-			defer r.MultipartForm.RemoveAll()
-		}
-		if !security.EqualToken(r.FormValue("csrf"), session.CSRF) {
-			http.Error(w, "csrf token mismatch", http.StatusForbidden)
-			return
 		}
 		next(w, r, session)
 	}
@@ -165,9 +142,16 @@ func (s *Server) handleSetupPage(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
+	// Prefill the setup token so the browser does not need to read the file
+	// from disk. A missing or unreadable file simply leaves the field empty;
+	// the value is never logged.
+	setupToken := ""
+	if content, err := os.ReadFile(s.cfg.SetupTokenPath); err == nil {
+		setupToken = strings.TrimSpace(string(content))
+	}
 	s.render(w, "setup.html", pageData{
 		Title: "初始化", Error: r.URL.Query().Get("err"),
-		Message: r.URL.Query().Get("msg"),
+		Message: r.URL.Query().Get("msg"), SetupToken: setupToken,
 	})
 }
 

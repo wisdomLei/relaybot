@@ -7,7 +7,7 @@
 <p class="muted" style="margin-top:6px;">首次启动需要设置管理员密码。初始化令牌保存在服务器的 <code>data/setup-token.txt</code>。</p>
 {{template "flash" .}}
 <form method="post" action="/setup">
-  <label class="field"><span>初始化令牌</span><input type="password" name="token" required autocomplete="off"></label>
+  <label class="field"><span>初始化令牌</span><input type="password" name="token" value="{{.SetupToken}}" required autocomplete="off"></label>
   <label class="field"><span>管理员用户名</span><input type="text" name="username" value="admin" autocomplete="username"></label>
   <label class="field"><span>管理员密码（至少 10 位）</span><input type="password" name="password" required minlength="10" autocomplete="new-password"></label>
   <label class="field"><span>确认密码</span><input type="password" name="confirm" required minlength="10" autocomplete="new-password"></label>

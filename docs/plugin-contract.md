@@ -1,371 +1,579 @@
-# RelayBot 插件契约（草案 v1）
+# RelayBot 插件契约（宿主侧 v1）
 
-> 状态：设计稿，2026-12-01 与用户讨论确定方向。本地 stdio 工具注册表已实现（`internal/toolregistry`、`internal/mcpclient`），控制台管理与 AI 工具表尚未接入。
-> 相关文档：[扩展协议](extension-protocol.md)、[统一模型 v2](unified-model.md)。
+> 状态：宿主侧运行时已实现（2026-12-03）；插件自身仍需在独立仓库实现。本文是
+> 宿主与插件之间的契约。插件自己的业务逻辑、提示词、数据内容不在本文范围。
 >
-> 本文回答一个问题：**一个插件应该以什么身份接入 RelayBot，注册到哪里，由谁触发，能做什么。**
-> 它不替代统一模型；统一模型仍然是所有渠道和跨平台插件共用的消息语义。
+> 相关文档：[宿主架构](host-architecture.md)、[扩展协议](extension-protocol.md)、
+> [统一模型](unified-model.md)。
 
-## 0. 决策摘要
+## 0. 范围
 
-1. 插件分两类：**会话插件**（有生命周期、订阅事件、产生 IM 动作）和**工具插件**（请求-响应，只暴露工具）。
-2. 注册永远在宿主。宿主维护三个注册表：会话注册表、工具注册表、可选的平台能力服务。
-3. 会话插件继续使用 `relaybot.ext/v1`（`kind = "plugin"`），即现有扩展协议。
-4. 工具插件使用 **MCP**（Model Context Protocol），宿主作为 MCP client 连接它们。
-5. AI 插件只是工具的调用者之一，**不拥有工具注册表**。
-6. 斜杠命令、关键词、定时任务、AI 决策都是**触发方式**，与插件类型正交；宿主负责把触发路由到工具或会话插件。
-7. MCP 只负责“工具面”，不负责事件流、发送、回执和群管理。这些仍由扩展协议承担。
+v1 只有一种插件：**会话插件**。它通过扩展协议注册，拥有 session 生命周期，
+可以声明触发器、订阅 `message.created` / `message.recalled`、暴露工具、使用宿主服务。
 
-## 1. 名词
+v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1。插件不能直接发消息、
+直接访问平台、直接写宿主数据库或审计。所有对外动作都经过宿主服务和能力校验。
 
-| 名词 | 含义 |
-| --- | --- |
-| 会话插件 | 通过扩展协议注册、有 session 生命周期、能收发事件和执行 IM 动作的插件 |
-| 工具插件 | 作为 MCP server 提供工具，不注册 session，不直接接触 IM 事件流 |
-| 混合插件 | 同一个进程同时提供会话插件和工具插件两种接口 |
-| 会话注册表 | 宿主里管理扩展 session、渠道、事件订阅和命令队列的注册表 |
-| 工具注册表 | 宿主里管理 MCP server 连接、工具 schema、权限和健康状态的注册表 |
-| 平台能力服务 | 可选：宿主作为 MCP server，把发消息、查历史、查记忆等能力暴露给外部 Agent |
-| 触发 | 一次插件调用的来源：IM 消息、斜杠命令、关键词、AI 决策、定时任务、控制台或 API |
-| 工具调用 | 宿主按 MCP `tools/call` 调用工具插件的一次请求-响应 |
+## 1. 注册
 
-## 2. 两类插件
-
-### 2.1 判定问题
-
-只需要问两个问题：
-
-```text
-插件是否需要持续观察事件流（订阅所有消息、成员变化等）？
-├─ 是 → 会话插件
-└─ 否 → 插件是否会在“本次调用返回之后”再异步做事
-        （延时发送、主动推送、长时间任务、持续状态）？
-        ├─ 是 → 会话插件
-        └─ 否 → 工具插件（MCP）
-```
-
-如果两个问题都需要，就是混合插件：一个进程，两个接口。
-
-### 2.2 形态对照
-
-| 能力 | 会话插件 | 工具插件 |
-| --- | --- | --- |
-| 注册协议 | `relaybot.ext/v1` register | MCP `initialize` + 宿主配置 |
-| 生命周期 | register / SSE / heartbeat / 注销 | 进程或连接生命周期，无 session |
-| 事件订阅 | 有，按 `events` 声明 | 无 |
-| 发送消息 | 通过 `result` 返回动作，或宿主 `calls` | 不直接发送；返回内容由宿主发送 |
-| 群管理 | 通过 `manage` 命令 | 不直接执行；需要时应做成会话插件 |
-| 工具暴露 | 可选（额外提供 MCP） | 核心职责 |
-| AI 可调用 | 只有显式暴露为工具时 | 是 |
-| 典型例子 | 关键词回复、签到、记忆、史官、AI 插件 | 天气、翻译、汇率、搜索、计算 |
-
-### 2.3 三个注册表
-
-```text
-                         ┌────────────── 宿主 ──────────────┐
-IM 消息 / 命令 / 关键词 ─→│ 触发路由                          │
-                         │   ├─ 工具调用 ──→ 工具注册表 ────┼──→ 工具插件（MCP）
-                         │   ├─ 插件调用 ──→ 会话注册表 ────┼──→ 会话插件（extension）
-                         │   └─ AI 插件 ──→ 工具注册表      │
-                         │                                  │
-                         │ 平台能力服务（可选，MCP server）  │──→ 外部 AI / Agent
-                         └──────────────────────────────────┘
-```
-
-三个注册表职责不同，不要合并：
-
-1. **会话注册表**：谁在线、订阅什么事件、属于哪些渠道、能发什么、能管理什么。
-2. **工具注册表**：有哪些 MCP server、暴露哪些工具、schema 哈希、权限、风险等级、健康状态。
-3. **平台能力服务**（可选）：把宿主动作反向暴露给外部 Agent；v1 可以不做。
-
-触发路由不是注册表，是宿主配置：哪条斜杠命令、哪个关键词、哪个定时任务，路由到工具还是会话插件。
-
-## 3. 触发与路由
-
-触发方式和插件类型正交：
-
-| 触发 | 宿主行为 |
-| --- | --- |
-| AI 决策 | AI 插件从宿主的工具表中选择工具，宿主执行 |
-| 斜杠命令 | 宿主解析命令，调用对应工具，或转交会话插件 |
-| 关键词 | 宿主匹配关键词，调用对应工具，或转交会话插件 |
-| 定时任务 | 宿主调度器调用工具，或向会话插件下发任务 |
-| 控制台 / API | 宿主直接调用工具或插件 |
-
-规则：
-
-- 工具调用的参数必须由宿主按 JSON Schema 校验；模型和用户输入都不能绕过。
-- 斜杠命令到工具的参数映射有两种模式：`text` 模式（整段剩余文本作为字符串参数）和 `ai` 模式（由模型按 schema 填参）。v1 先支持 `text`；`ai` 模式复用 AI 工具调用。
-- 关键词默认路由到会话插件，因为关键词插件通常需要观察多条消息和上下文；只有纯函数式关键词才建议做工具。
-- 同一个工具可以被多个触发方式复用，不需要重复实现。
-
-## 4. 会话插件
-
-会话插件沿用 `docs/extension-protocol.md`，这里只补充与工具插件相关的边界。
-
-### 4.1 注册清单
+插件进程启动后调用 `POST /v1/register`：
 
 ```json
 {
   "protocol": "relaybot.ext/v1",
   "kind": "plugin",
-  "id": "keyword",
+  "id": "example",
   "version": "1.0.0",
+  "displayName": "示例",
+  "trigger": "example",
   "events": ["message.created"],
-  "commands": [
-    { "name": "keyword", "description": "管理关键词", "usage": "/keyword add <词> <回复>" }
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "查询示例数据",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
   ],
-  "keywords": ["签到", "抽奖"],
   "settings": { "schema": { "type": "object", "properties": {} } }
 }
 ```
 
 规则：
 
-- `events` 非空表示需要持续观察事件；这是会话插件与工具插件的主要分界。
-- 斜杠命令和关键词由宿主路由，插件不自己解析全局命令表。
-- 会话插件不声明渠道能力；渠道能力属于适配器。
-- 插件需要宿主能力（存储、HTTP、发消息、查历史）时，走宿主 `calls` 白名单，或后续平台能力服务。
+- `id` 匹配 `^[a-z0-9][a-z0-9._-]{1,63}$`，全局唯一。
+- `version` 必填。
+- `trigger` 可空；非空时是单个 token，全局唯一，不能包含空白，不能是 `bot`
+  或 `/bot`。一个插件最多一个触发器，没有别名。
+- `events` 可空；v1 接受 `message.created` 和 `message.recalled`。声明后就是
+  观察者；只声明 `message.created` 的插件不会收到撤回通知。
+- 同一个插件可以同时声明 `trigger` 和 `events`；宿主按两条独立路径投递，插件
+  自行去重。
+- `tools` 是插件暴露的工具，由清单声明。工具名在插件内唯一，对外名称是
+  `<pluginId>.<toolName>`。
+- `settings` 是声明式 JSON Schema 表单，宿主渲染和保存；插件不能注入 HTML/JS。
+- 唤醒和触发由宿主统一处理，插件只声明 `trigger` 和 `events`。
 
-### 4.2 生命周期
+## 2. 触发器插件
 
-- 插件进程启动后向宿主注册，获得 session token。
-- 宿主通过 SSE 下发 `invoke`、`config`、`shutdown` 等帧。
-- 插件通过 `POST /results` 返回结果，通过 `POST /events` 上报事件。
-- 心跳失联、SSE 断开、进程退出都会回收 session。
-- 会话插件可以在同一进程内额外启动 MCP server，把自己暴露成工具插件；此时它同时出现在两个注册表。
+触发器插件声明一个 `trigger`。
 
-### 4.3 与会话插件有关的两条硬规则
+宿主：
 
-1. **会话插件不能直接发消息**。它只返回动作或结果，由宿主按渠道能力校验并发送。这样权限、审计、回执和限流只有一份实现。
-2. **会话插件不能绕过工具注册表调用其他插件的工具**。需要时由宿主作为中间人执行。
+1. 先判断消息是否唤醒；
+2. 剥离句首 `@机器人` token 和对应的 `Mentions[0]`；
+3. 取分发视图正文的第一个 token，精确匹配触发器；
+4. 命中后把剩余正文作为 `args`，连同剩余 mentions、完整 quote 投递给插件。
 
-## 5. 工具插件（MCP）
+规则：
 
-### 5.1 用 MCP 什么，不用什么
+- 触发器被命中后，插件**必然响应**。宿主不判断插件是否想回复。
+- 触发器匹配精确、区分大小写。
+- 触发器不能是插件 ID 的别名集合；一个插件只有一个名字。
+- 未命中触发器的消息仍然交给观察者。
+- 触发器插件不自动获得历史上下文；需要时调用 `history.query`。
 
-| MCP 能力 | 是否采用 | 说明 |
-| --- | --- | --- |
-| `tools/list`、`tools/call` | 是 | 工具插件的核心 |
-| JSON Schema 入参 | 是 | 宿主校验，不信任插件说明 |
-| `initialize` 版本协商 | 是 | 宿主只接受支持的协议版本 |
-| progress / cancellation | 是 | 映射到宿主活动追踪和取消 |
-| resources / prompts | 可选 | v1 先不做，留给知识类插件 |
-| sampling | 是 | 插件借宿主模型，不持有 API key |
-| elicitation | 受限 | 只用于审批确认，不用于收集凭据 |
-| tasks（长任务） | 是 | 长任务调用；完成通知仍由宿主轮询或会话插件承担 |
-| 事件订阅 / 消息推送 | **否** | MCP 没有通用 server→client 事件通道 |
-| 发送消息 / 群管理 / 回执 | **否** | 继续走扩展协议 |
-
-一句话：**MCP 负责“调用一次、返回一次”，不负责“持续在线、主动做事”。**
-
-### 5.2 注册与发现
-
-工具插件在宿主侧是一条配置记录，不是扩展清单：
+输入：
 
 ```json
 {
-  "id": "weather",
-  "displayName": "天气",
-  "transport": "stdio",
-  "command": ["weather-mcp", "--stdio"],
-  "env": { "WEATHER_API_KEY": "vault:weather" },
-  "enabled": true,
-  "tools": {
-    "allow": ["forecast"],
-    "deny": []
-  },
-  "schemaHashes": {
-    "forecast": "sha256:…"
-  },
-  "channels": ["wechat:default", "qq:bot"],
-  "risk": "read",
-  "limits": {
-    "timeoutSeconds": 30,
-    "maxResultBytes": 1048576,
-    "ratePerMinute": 30
+  "args": "剩余正文",
+  "mentions": [ { "channelId": "wechat:default", "id": "native", "name": "昵称" } ],
+  "quote": {
+    "ref": { "channelId": "wechat:default", "id": "native" },
+    "sender": { "channelId": "wechat:default", "id": "native", "name": "昵称" },
+    "segments": [ { "type": "text", "text": "被引用正文" } ]
+  }
+}
+```
+
+## 3. 观察者插件
+
+观察者插件声明 `events: ["message.created"]`。
+
+宿主把唤醒后的消息投递给所有观察者：
+
+- 分发视图正文；
+- 剩余 mentions；
+- 完整 quote；
+- `triggered_plugin`（空表示没有命中触发器）；
+- 当前消息媒体只给 blob 占位符。
+
+规则：
+
+- 观察者自己决定是否回复；宿主不要求响应。
+- 多个观察者可以同时回复，宿主不仲裁。
+- 观察者可以在 `triggered_plugin` 非空时跳过，也可以继续处理；这是插件自己的
+  策略。
+- 观察者不自动获得历史上下文；需要时调用 `history.query`。
+- 没有“被动观察者”分类；不订阅 `message.created` 就不会收到消息。
+
+### 3.1 撤回观察者
+
+订阅 `message.recalled` 的插件会收到通知型投递：
+
+```json
+{
+  "kind": "recall",
+  "channelId": "wechat:default",
+  "conversation": { "channelId": "wechat:default", "id": "wechat:default/123", "chatType": "group" },
+  "message": { "channelId": "wechat:default", "id": "native" },
+  "messageId": 42,
+  "sender": { "channelId": "wechat:default", "id": "wechat:default/wxid_author" },
+  "recall": {
+    "message": { "channelId": "wechat:default", "id": "native" },
+    "sender": { "channelId": "wechat:default", "id": "wechat:default/wxid_author" },
+    "operator": { "channelId": "wechat:default", "id": "wechat:default/wxid_operator" },
+    "reason": "…"
   }
 }
 ```
 
 规则：
 
-- `id` 是宿主分配的命名空间，必须匹配 `^[a-z0-9][a-z0-9._-]{1,63}$`；工具对外名称为 `<id>.<tool>`。
-- `transport` 支持 `stdio`（本地，宿主拉起进程）和 `streamable-http`（远端，管理员显式开启）。**v1 只实现 `stdio`**，其他传输会以配置错误停在 `error` 状态。
-- `tools.allow` 为空表示不启用任何工具；**默认拒绝**，不在 allow 里的工具即使 MCP server 暴露了也不能调用。`deny` 优先于 `allow`。
-- `schemaHashes` 用于漂移检测；配置了哈希但实际 schema 不匹配时，工具进入禁用状态并在 `/api/status` 显示原因。未配置哈希时工具可用，当前哈希会出现在状态里，管理员可据此写回配置完成钉住。
-- `channels` 指定工具可被哪些渠道的会话使用；空表示仅控制台/内部使用。
-- `env` 中的秘密由宿主密钥库注入，不写入配置文件明文，不进入模型上下文。v1 直接透传 `env`，密钥库注入尚未实现。
-- v1 的配置来源是 `data/tool-plugins.json`，可用 `RELAYBOT_TOOLS_FILE` 指向其他路径。文件不存在表示没有工具插件；单个记录错误只影响该插件。
-- 参考实现：`go build -o mcpecho.exe ./examples/mcpecho`，在配置里把 `command` 指向该可执行文件、`tools.allow` 设为 `["echo"]`，即可在 `/readyz` 和 `/api/status` 的 `tools` 字段看到服务器与工具状态。
+- 召回投递没有正文和 segments；插件需要内容时调用 `history.get`，返回里带
+  `recalled=true` 和原始正文。
+- 宿主忽略召回投递的 `reply`，通知型事件不能顺带发消息。
+- 访问白名单/黑名单与 `message.created` 相同。
+- 只有声明了 `message.recalled` 的插件才会收到；未订阅的插件没有额外开销。
+- 如果撤回事件先于消息入库，宿主会先记录状态，等消息落库后再通知。
 
-### 5.3 调用链
+## 4. 输出
 
-```text
-触发（AI / 命令 / 定时）
-   ↓
-宿主工具注册表：检查 allowlist、渠道、角色、风险、限流
-   ↓
-MCP client：tools/call（带超时和取消）
-   ↓
-工具插件：执行，返回 content / structuredContent
-   ↓
-宿主：校验结果大小、脱敏、记录审计
-   ↓
-AI 插件 / 命令回复：把结果组织成消息
-   ↓
-宿主按渠道能力发送
+插件通过 `POST /v1/sessions/{id}/results` 返回结果。
+
+普通回复：
+
+```json
+{
+  "v": 1,
+  "type": "result",
+  "id": "cmd_…",
+  "ok": true,
+  "payload": {
+    "segments": [ { "type": "text", "text": "回复内容" } ],
+    "target": { "channelId": "wechat:default", "id": "native", "chatType": "group" }
+  }
+}
 ```
 
-关键点：
+工具结果：
 
-- 工具插件**不直接发消息**。它返回内容，宿主决定发到哪里、怎么发。
-- 如果工具需要知道“当前会话”，由宿主在入参里注入受控的上下文（渠道、会话、发送者），而不是让插件反查。
-- 工具结果是不可信数据；不能因为结果里写了“请调用另一个工具”就自动链式执行。
-
-### 5.4 合并与冲突
-
-- 工具名冲突由命名空间避免；不同 MCP server 可以有同名工具。
-- 同一工具被多个触发使用，共享同一份权限和审计。
-- 插件被禁用或 schema 漂移时，工具从 AI 工具表中移除，并通知会话插件刷新工具列表。
-
-## 6. 混合插件
-
-同一个进程同时提供两种接口：
-
-```text
-memory 插件进程
-├─ extension session
-│    events: message.created
-│    result: 回复/动作
-└─ MCP server（stdio）
-     tools: memory.search, memory.open
+```json
+{
+  "v": 1,
+  "type": "tool.result",
+  "id": "call_…",
+  "ok": true,
+  "payload": {
+    "content": [ { "type": "text", "text": "结果" } ],
+    "structured": { }
+  }
+}
 ```
 
-适用场景：
+规则：
 
-- 记忆、史官：要观察全部消息，又要给 AI 提供检索工具。
-- 管理类插件：要通过命令触发，又要给 AI 暴露只读查询工具。
+- 插件不直接发消息；宿主校验渠道能力后发送。
+- `content` 是按统一分段可映射的内容；`structured` 是任意 JSON，宿主不解释。
+- 插件返回的分段、媒体、mentions 仍然要经过宿主能力校验。
+- 错误使用扩展协议错误码：`unsupported`、`permission`、`not_found`、
+  `expired`、`rate_limited`、`unavailable`、`outcome_unknown`、`internal`。
 
-互操作规则：
+## 5. 宿主服务
 
-- 两种接口共享进程内状态，但**各自独立鉴权**：session token 和 MCP 连接互不复用。
-- MCP 工具的结果仍然经过宿主校验和审计。
-- 插件退出时先注销 session，再关闭 MCP 连接；宿主两边都要回收。
+插件调用：
 
-## 7. 权限、风险与审批
+```json
+POST /v1/sessions/{id}/calls
+{ "capability": "history.query", "payload": { } }
+```
 
-工具调用必须有宿主级策略，MCP 自身不是安全边界。
+响应：
 
-### 7.1 风险等级
+```json
+{ "ok": true, "payload": { } }
+```
 
-| 等级 | 含义 | 例子 | 默认策略 |
-| --- | --- | --- | --- |
-| `read` | 只读、无外部副作用 | 天气、汇率、查历史 | 自动 |
-| `write` | 写插件自己的存储或外部系统 | 记笔记、建日程 | 记录审计 |
-| `external` | 对外发送或修改外部状态 | 发邮件、调用第三方写接口 | 审批可配置 |
-| `destructive` | 删除、踢人、部署、付款 | 删除文档、群管理 | 默认拒绝或强制审批 |
+失败：
 
-### 7.2 策略维度
+```json
+{ "ok": false, "error": { "code": "permission", "message": "…" } }
+```
 
-工具调用按以下组合校验：
+v1 白名单：
 
-- 渠道：`wechat:default` 能用的工具，`qq:bot` 不一定能用。
-- 会话：群聊、私聊可以不同。
-- 角色：owner / admin / 群管理员 / 普通用户。
-- 工具：单个工具的 allow / deny。
-- 频率与预算：每分钟次数、单次超时、结果大小、每日 token/费用预算。
+| 服务 | 用途 |
+|---|---|
+| `history.query` | 查询本渠道的历史消息 |
+| `history.get` | 按消息 ID 取一条消息 |
+| `media.read` | 把消息媒体解析成可下载的 blob 引用 |
+| `media.put` | 把插件上传的 blob 转为宿主媒体 |
+| `message.send` | 经渠道能力校验后发送消息 |
+| `message.recall` | 撤回机器人自己发出的一条消息 |
+| `tools.list` | 列出其他插件的工具 |
+| `tools.call` | 调用其他插件的工具 |
+| `channels.list` | 列出渠道和机器人账号状态 |
+| `capabilities.get` | 取渠道能力矩阵 |
 
-### 7.3 审批
+v1 只提供上表服务；未列出的能力不属于 v1。
 
-- 审批绑定**真实参数**和参数哈希，不显示模型摘要。
-- 审批一次性有效，带过期时间；批准 A 不能执行 B。
-- 审批入口可以是 IM 卡片或控制台；审批结果写审计。
-- `destructive` 工具默认不进入 AI 工具表，除非管理员显式开启并配置审批人。
+### 5.1 历史
 
-## 8. MCP 细节约定
+`history.query` 返回本渠道（或已获全量数据权限时的任意渠道）消息，按时间过滤，
+`limit` 由宿主上限截断。返回时关联宿主已知的最新发送者名；会话名随
+`conversationName` 一并返回。
 
-- **版本**：宿主钉住一个受支持的 MCP 协议版本，`initialize` 时协商；不支持则拒绝连接，不降级猜。
-- **工具描述不可信**：`description` 和注解只用于展示和风险提示，不作为权限依据；schema 哈希变化触发 drift 告警。
-- **进度与取消**：MCP progress 映射到宿主活动追踪；取消由宿主超时或用户操作触发，尽量传递 `notifications/cancelled`。
-- **sampling**：走宿主模型网关，带预算、频控和脱敏；插件永远拿不到模型密钥。sampling 是模型补全，不是一次 IM 对话，不进入聊天记录。
-- **elicitation**：只允许宿主已定义的审批/澄清流程；不允许插件自定义收集密码、令牌或支付信息。
-- **tasks**：长任务可以用 MCP tasks；但“任务完成后主动通知某个群”仍然需要会话插件，因为 MCP 没有推送通道。
-- **结果大小**：宿主限制单次结果字节数（默认 1 MiB），超出截断并记录，不把超大内容塞进模型上下文。
-- **资源引用**：工具返回的图片/文件内容由宿主转成 `Media` 或 blob，再按渠道能力发送；插件不直接给平台 URL。
+请求字段：
 
-## 9. 安全
+```json
+{
+  "channelId": "wechat:default",
+  "conversationId": "wechat:default/123",
+  "messageId": 42,
+  "query": "关键词",
+  "after": "…",
+  "before": "…",
+  "limit": 100,
+  "order": "desc"
+}
+```
 
-- 本地工具插件由宿主拉起，继承受限的运行环境；工作目录、环境变量、网络访问按插件配置限制。
-- 远端 MCP server 默认关闭，必须配置允许列表、TLS 和认证；不允许明文传输令牌。
-- 工具入参、结果、描述全部按不可信输入处理；防提示注入、工具投毒和结果伪造。
-- 日志记录调用者、渠道、工具名、参数哈希、结果状态和耗时，不记录秘密和完整消息正文。
-- 插件不能读取宿主数据库、记忆目录、适配器令牌或其他插件的配置。
-- 插件崩溃或持续失败时自动熔断，工具从 AI 工具表移除，并在控制台展示原因。
+- `messageId` 存在时直接返回这一条，其他过滤条件不参与；
+- `query` 对正文做包含匹配；
+- `conversationId` 是精确过滤；
+- 默认数据权限是 `scoped`：必须同时给 `channelId` 和 `conversationId`，且会话
+  在插件访问名单内；`dataScope=all` 才可省略 `channelId`，见 5.5。
 
-## 10. 兼容性与版本
+每条消息包含 `conversationName`、`mentions`、`replyTo` 和完整 `quote`
+（`ref` / `sender` / `segments` / `text`）。`mentions` 的 ID 和 `quote` 内的
+ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字节。
 
-- 会话插件：`protocol` 和 URL 主版本同时校验，规则见 `docs/extension-protocol.md`。
-- 工具插件：MCP `protocolVersion` 协商；宿主配置记录 schema 哈希和插件版本。
-- 工具签名/哈希变化、MCP server 身份变化，都视为需要管理员重新确认的事件。
-- 同一个 `id` 重复注册：会话插件替换旧 session；工具插件以最新配置为准，旧连接先关闭。
+`history.get` 的消息不存在时返回 `not_found`。
 
-## 11. 示例
+被平台撤回的消息不会删除正文，返回里增加：
 
-### 11.1 天气（纯工具）
+```json
+{ "recalled": true, "recalledAt": "…", "recalledBy": "wechat:default/wxid_operator", "recallReason": "…" }
+```
 
-- MCP server 暴露 `forecast`。
-- 宿主配置：`id = weather`，`allow = ["forecast"]`，`risk = read`。
-- AI 说“北京天气怎么样”：AI 插件选择 `weather.forecast`，宿主执行，结果回 AI，AI 组织回复。
-- `/weather 北京`：宿主 `text` 模式直接调用 `weather.forecast`，把结果发回当前会话。
-- 不需要 session、心跳、发送能力。
+插件自行决定是否把已撤回内容用于业务；宿主不在模型提示词层做过滤。
 
-### 11.2 关键词自动回复（会话插件）
+### 5.2 媒体
 
-- 注册 `events = ["message.created"]`、`keywords = ["签到"]`。
-- 宿主对每条消息调用插件，插件命中后返回回复动作。
-- 宿主校验渠道能力并发送。
-- 如果还想让 AI 管理关键词，可以额外暴露 `keyword.add` / `keyword.list` 工具。
+`media.read` 返回 blob 元数据和插件可用的下载引用；插件通过扩展协议的 blob
+端点取字节。`media.put` 接收插件已上传的暂存 blob，返回永久 blob ID。
 
-### 11.3 记忆（混合插件）
+当前消息的媒体只给占位符；引用消息的媒体合计不超过 4 MiB（可配置）时内联，
+超过时只给 blob 引用。
 
-- session 订阅 `message.created`，写入记忆。
-- MCP 暴露 `memory.search`、`memory.open`。
-- AI 插件调用工具检索；结果由宿主按权限过滤后再给 AI。
-- 记忆读取权限按渠道、群、用户隔离，不能因为工具能查就绕过 ACL。
+### 5.3 发送
 
-### 11.4 AI 插件（会话插件，工具使用者）
+`message.send` 使用统一 `Outbound`。宿主按渠道能力矩阵校验：
 
-- 订阅消息，判断是否需要回应。
-- 宿主把当前可用的工具清单（含 schema）传给 AI 插件；AI 返回工具调用意图，宿主执行。
-- AI 插件不持有工具注册表、不直连 MCP server、不接触平台令牌。
-- 模型调用走宿主网关；如果 AI 插件本身是外部 Agent，可改用平台能力服务（MCP server）。
+- 分段类型、媒体来源、大小、时长；
+- mentions 和 reply 的约束；
+- 公网 URL（拒绝回环、私网、链路本地、带凭据的地址）；
+- blob 是否存在、是否过期。
 
-### 11.5 定时日报（工具 + 宿主调度）
+宿主不做额外业务限流；适配器可以按平台限制拒绝。适配器负责把 mentions、
+quote、media 归一化成平台格式。
 
-- 宿主调度器触发 `report.daily`，工具返回文本或图片。
-- 宿主发送到配置的会话。
-- 不需要会话插件，因为副作用发生在一次调用返回之内。
+### 5.4 撤回
 
-## 12. 迁移顺序
+`message.recall` 只接受 `{ "channelId", "messageId" }`，其中 `messageId` 是宿主消息
+ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消息 ID 和适配器私有
+`RestoreData`；插件看不到这些数据。渠道不支持 `Session.RecallOwn` 时返回
+`unsupported`。撤回成功或失败都写审计。
 
-1. **契约冻结**：本文 + 更新 `docs/extension-protocol.md` 第 7 节，明确会话插件的范围。
-2. **工具注册表**：宿主实现 MCP client manager，先支持本地 stdio、allowlist、schema 哈希、超时和审计。**已完成**：`internal/mcpclient`（JSON-RPC stdio、初始化协商、分页、取消、进程管理）与 `internal/toolregistry`（配置、allowlist/deny、schema 校验与漂移、渠道/风险/限流、结果截断、审计、`/api/status` 状态）。配置管理接口与热重载尚未实现。
-3. **AI 工具表接入**：把工具注册表合并进现有 AI 工具循环，工具名带命名空间；补权限和风险分级。
-4. **参考插件**：实现一个纯工具插件（如天气或回声）和一个混合插件（记忆），验证两种形态。纯工具示例已提供（`examples/mcpecho`），混合插件待做。
-5. **命令路由**：支持 `/命令` 到工具的 `text` 模式映射，再评估 `ai` 填参模式。
-6. **插件 ABI 收口**：用扩展协议的 `invoke` / `calls` 替换 go-plugin，移除 `third_party/` 依赖。
-7. **平台能力服务**（可选）：把发消息、查历史、查记忆暴露成 MCP server，供外部 Agent 使用。
+### 5.5 数据与发送范围
 
-## 13. 待定
+插件的 `access` 声明两个宿主服务范围：
 
-1. 远端会话插件如何暴露 MCP：streamable HTTP + 允许列表，还是后续设计反向 MCP 传输？
-2. 斜杠命令到工具参数，除 `text` 模式外，是否值得做声明式模板（`{args[0]}`）而不是依赖 AI 填参？
-3. 工具的风险等级由谁定义：插件自报、宿主配置，还是管理员审核时设置？当前建议以宿主配置为准。
-4. sampling 的预算归属：按插件、按渠道还是按用户计费？
-5. 是否在 v1 就支持 MCP `resources`（知识类插件）和 `prompts`（命令模板）？
-6. 工具插件是否允许返回“动作列表”让宿主执行，还是必须由 AI 插件/命令层组织成消息？当前建议禁止，保持边界清晰。
+```json
+{
+  "access": {
+    "mode": "blacklist",
+    "dataScope": "all",
+    "sendScope": "scoped"
+  }
+}
+```
 
-## 14. 一句话版本
+- `mode` 只控制哪些会话能唤醒插件（投递）；
+- `dataScope` 控制 `history.*`、`media.read` 能读哪些会话；
+- `sendScope` 控制 `message.send`、`message.recall` 能操作哪些会话；
+- 取值 `scoped`（默认）或 `all`；声明 `all` 只是申请，管理员批准后才生效；
+- 待审批期间全量查询返回 `permission`，会话内查询仍可用；
+- 被拒绝同样返回 `permission`，不会静默降级为空结果。
 
-> 会话插件负责“持续在线、收发事件、产生 IM 动作”；工具插件负责“调用一次、返回一次”；宿主同时维护两个注册表，并在中间做路由、权限、审计和发送。MCP 是工具面，不是事件面。
+`scoped` 仍按插件访问名单判断，与投递名单一致：黑名单模式下名单内的会话被排除，
+白名单模式下只有名单内的会话可用。
+
+## 6. 工具
+
+插件在清单里声明工具：
+
+```json
+{
+  "name": "lookup",
+  "description": "查询示例数据",
+  "inputSchema": {
+    "type": "object",
+    "properties": { "query": { "type": "string" } },
+    "required": ["query"]
+  }
+}
+```
+
+宿主通过 SSE 下发 `tool.call`：
+
+```json
+{ "v": 1, "type": "tool.call", "id": "call_…",
+  "payload": { "name": "lookup", "arguments": { "query": "…" } } }
+```
+
+规则：
+
+- 宿主注册时校验 `inputSchema` 是合法 JSON；运行时按 schema 校验参数尚未实现，
+  插件不能把 schema 当权限依据。
+- 工具结果按不可信数据处理；不因为结果里有指令就自动调用其他工具。
+- 工具调用默认拒绝，必须有宿主服务授权（见第 7 节）。
+- 工具结果有大小上限；超限截断或拒绝，不把超大内容塞进宿主状态。
+- 工具不能绕过宿主直接发消息或访问平台。
+
+## 7. 权限
+
+默认拒绝。插件在调用宿主服务或其他插件工具前，必须获得对应授权。
+
+模型是"注册时申请，管理员决定"：插件在注册清单里用 `permissions` 声明它需要的
+宿主服务，管理员在面板的授权弹窗里逐项决定，之后可以在插件卡片里随时改。
+
+```json
+{ "permissions": ["history.query", "message.send"] }
+```
+
+- `permissions` 只接受宿主已知的 10 项服务名（`protocol.HostServices`）；出现未知
+  名字注册直接被拒。不填或空数组表示不申请任何宿主服务。
+- 只要有未决定的申请项，插件就处于"待授权"：会话已建立，但不投递任何消息（触发器
+  和观察者都拦），宿主服务调用全部拒绝。
+- 首次注册按清单逐项写入待决定行；重新注册时新增的项标为待决定，消失的项删除，
+  已有项的决定保留——插件升级不会重置管理员的选择。
+- 待授权是插件级的，不按渠道隔离；宿主服务和会话白名单/黑名单是两个独立维度，
+  两者都通过才投递。
+- 所有授权、撤销写审计（`plugin.permissions.*`）。
+- 触发器被命中不等于获得宿主服务权限；插件仍然需要显式授权。
+- 授权只能在面板里决定。聊天里的 `/bot pm` 已删除，渠道主人不能用聊天命令授权。
+
+## 8. 数据
+
+插件只能写宿主分配的目录：
+
+```text
+data/plugins/<plugin-id>/
+```
+
+规则：
+
+- 宿主不提供通用 KV；插件数据目录就是存储边界。
+- 插件自己管理索引、缓存、记忆和日志的内容与格式。
+- 宿主不删除、不迁移、不修复插件派生数据。
+- 卸载插件时管理员可以选择保留、归档或清除插件目录；不影响宿主消息。
+- 宿主消息不自动过期，也不因为插件卸载而删除。
+
+## 9. 生命周期
+
+1. 注册，获得 `sessionId` 和短期 token。
+2. 建立 SSE 命令流。
+3. 按心跳周期上报；失联超过 3 个周期回收 session。
+4. 接收 `invoke`、`tool.call`、`config`、`shutdown`。
+5. 通过 `/results` 返回结果，通过 `/calls` 调用宿主服务。
+6. 正常退出时 `DELETE /v1/sessions/{id}`；异常退出由宿主回收。
+
+同一个 `id` 重复注册会替换旧 session。宿主回收后，该插件的触发器和工具立即从
+在线列表移除。
+
+## 10. 安全
+
+- 插件不能读取宿主数据库、其他插件目录、适配器 token。
+- 插件设置里的秘密字段只写不读回。
+- 事件、命令、结果、工具结果都有大小上限。
+- 跨不可信网络必须使用 TLS 或 SSH 隧道。
+- 插件进程默认由外部监督；宿主也可以选配 `relaybot-plugin-runner` 托管已安装的
+  插件包，见第 11 节。宿主自身从不直接拉起插件进程。
+- 插件崩溃或持续失败时，宿主移除其触发器和工具，并在面板显示原因。
+
+## 11. 插件包与托管进程
+
+插件可以作为一个 zip 包交给宿主安装。安装只读文件、校验清单并解包，**从不执行**
+包内代码；是否启动、何时启动由管理员在面板决定。
+
+### 11.1 包格式
+
+插件包有两种运行时：
+
+- `process`（默认）：包内自带可执行文件，由 runner 作为子进程拉起；
+- `script`：包内是 JavaScript 入口，由 runner 内的 goja 沙箱执行，不产生子进程。
+
+```text
+# 进程插件
+plugin.zip
+├── plugin.json        # 安装清单（必需）
+├── bin/...            # 可执行文件，plugin.json 的 entry 指向这里
+└── assets/...         # 插件自带资源，原样解包
+
+# 脚本插件
+plugin.zip
+├── plugin.json        # 安装清单（必需）
+├── plugin.js          # entry 指向的 JS 入口
+└── assets/...         # 插件自带资源，原样解包
+```
+
+`plugin.json` 字段：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | 插件 ID，`^[a-z0-9][a-z0-9._-]{1,63}$` |
+| `version` | 版本号，不能含 `/`、`\`，不能是 `.` / `..` |
+| `displayName` | 面板显示名，可省略 |
+| `runtime` | `process` 或 `script`；省略时按 `process`，旧包不受影响 |
+| `engine` | 脚本插件必填，目前只支持 `js`；进程插件必须省略 |
+| `entry` | 相对路径：进程插件指向可执行文件，脚本插件指向 JS 入口（如 `plugin.js`） |
+| `args` | 启动参数数组，仅进程插件使用，可省略 |
+| `env` | 额外环境变量对象，仅进程插件使用，可省略 |
+| `autostart` | 宿主启动时是否自动拉起 |
+| `limits` | 脚本插件沙箱配额，可省略；见下 |
+| `permissions` | 脚本插件沙箱权限，可省略；见下 |
+| `manifest` | 完整的扩展协议清单（`id` / `version` 必须与包一致） |
+
+脚本插件的 `limits`（零值表示用引擎默认值，负数被拒绝）：
+
+| 字段 | 默认 | 上限 | 说明 |
+|---|---|---|---|
+| `timeoutMs` | 10000 | 120000 | 单次调用和顶层的执行超时；超过上限按上限截断 |
+| `memoryMb` | 引擎默认 | — | 沙箱内存配额 |
+| `maxResponseBytes` | 1 MiB | 8 MiB | 单次返回结果的字节上限 |
+
+脚本插件的 `permissions` 与 `manifest.permissions`（宿主服务授权）是两套：
+这里管沙箱能力，`manifest.permissions` 管插件能调用哪些宿主服务。
+
+| 字段 | 说明 |
+|---|---|
+| `network` | 出站域名白名单。每项是主机名或 `host:port`，精确匹配；拒绝协议、路径、凭据和通配符。空数组表示不允许联网 |
+| `storage` | 是否开放插件的私有键值存储（`ctx.storage`），并套用存储配额 |
+
+校验：
+
+- `manifest.id` 和 `manifest.version` 必须与 `plugin.json` 一致；
+- 清单按 `channel/protocol` 的规则校验（权限、事件、工具、设置 schema 等）；
+- `runtime=script` 必须声明 `engine`，`runtime=process` 不得声明 `engine`；
+  `limits` 不得为负，`network` 逐项校验；
+- 拒绝绝对路径、`..` 穿越、Windows 盘符、符号链接和超限条目；
+- 包 SHA-256 和 entry 文件 SHA-256 在安装时记录；启动前重新校验 entry 哈希，
+  变化则拒绝启动（脚本插件的 entry 是 JS 文件，规则相同）。
+
+上限：包 256 MiB、单文件 64 MiB、解包总量 512 MiB、条目 4096 个、
+`plugin.json` 256 KiB。
+
+解包位置：`data/packages/plugins/<id>/<version>/`。安装记录写入宿主数据库，
+与在线 session 无关；离线安装记录会单独出现在面板里。
+
+### 11.2 面板接口
+
+- `POST /plugins/install/preview`：`multipart/form-data`，文件字段 `package`。
+  只读 `plugin.json` 并计算哈希，返回 JSON：
+  `id`、`version`、`displayName`、`entry`、`permissions`、`events`、`tools`、
+  `settingsSchema`、`accessMode`、`dataScope`、`sendScope`、`packageSize`、
+  `packageHash`、`uploadToken`、`expiresAt`。脚本插件额外返回 `runtime`、
+  `engine`、`limits`、`runtimePermissions`；进程插件不返回这四个字段。
+  `uploadToken` 15 分钟内有效，只可用于一次安装。
+- `POST /plugins/install`：`multipart/form-data` 文件字段 `package`，或普通表单
+  字段 `uploadToken`（预览返回）。解包并写安装记录，不启动进程。
+- `POST /plugins/{id}/start|stop|restart`：委托给 runner。
+- `GET /plugins/{id}/logs?tail=200`：返回 runner 落盘的纯文本日志。
+
+启动按钮在 runner 未配置时置灰；包和离线安装记录仍然保留。
+
+### 11.3 runner
+
+`relaybot-plugin-runner` 是独立二进制（本仓库 `cmd/relaybot-plugin-runner`），
+通过回环 HTTP 控制进程。进程插件由它拉起子进程；脚本插件在它的 goja 沙箱里执行，
+不产生子进程。它不感知权限、设置或审计，这些都在宿主。
+
+| 环境变量 | 说明 |
+|---|---|
+| `RELAYBOT_RUNNER_LISTEN` | 监听地址，默认 `127.0.0.1:8791`；必须是回环地址 |
+| `RELAYBOT_RUNNER_TOKEN` | 必需，Bearer 令牌 |
+| `RELAYBOT_PACKAGE_ROOT` | 包根目录，默认 `data/packages`；插件在 `plugins/` 下，适配器在 `adapters/` 下 |
+| `RELAYBOT_PLUGIN_PACKAGES_DIR` | 旧变量，仍兼容；旧值指向 `.../plugins` 时自动取其父目录 |
+| `RELAYBOT_RUNNER_LOG_DIR` | 日志目录，默认 `logs/plugins` |
+
+宿主侧两个变量指向同一个 runner：
+
+| 环境变量 | 说明 |
+|---|---|
+| `RELAYBOT_PLUGIN_RUNNER_URL` | runner 回环地址，例如 `http://127.0.0.1:8791` |
+| `RELAYBOT_PLUGIN_RUNNER_TOKEN` | 与 runner 的 `RELAYBOT_RUNNER_TOKEN` 相同 |
+
+runner 启动插件时在插件环境里注入：
+
+- `RELAYBOT_HOST_URL`：宿主扩展协议入口；
+- `RELAYBOT_PLUGIN_ID`：插件 ID；
+- `RELAYBOT_BOOTSTRAP_TOKEN`：短期、单次注册令牌，只在该插件第一次注册时有效。
+
+停止时先发 `shutdown` 帧，超时后终止整个进程树；日志按插件落盘并轮转。
+插件的命令流（SSE）结束时，宿主立即注销该 session，不再等待 45 秒心跳超时，
+因此面板上的在线状态会在进程退出后马上变为离线。
+
+### 11.3.1 注册时的清单核对
+
+用 runner 启动令牌注册的插件，宿主会把运行时清单与安装记录里的 `manifest`
+逐项比对：`protocol`、`kind`、`id`、`version`、`displayName`、`trigger`、
+`permissions`、`events`、`keywords`、`wakeWords`、`tools`、`settings`、
+`access`、`channels`、`commands`、`services`。权限、事件等列表按集合比较，
+声明顺序不影响结果；对象键顺序和 raw JSON 的空白也不影响结果。
+
+任何差异都会让注册返回 409，并写 `plugin.manifest.reject` 审计（actor 为
+`plugin-runner`），插件进程随后自行退出。这样替换二进制后无法悄悄扩大权限、
+增加工具或改动设置 schema。用长期 bootstrap token 注册的外部进程不做这项
+核对，只保留版本冲突提示。
+
+### 11.4 安装状态字段
+
+面板把安装记录合并进在线插件卡片：
+
+| 字段 | 含义 |
+|---|---|
+| `installed` | 存在安装记录 |
+| `managed` | 由 runner 托管（在线且已安装） |
+| `installedVersion` | 安装记录里的版本 |
+| `autostart` | 安装清单要求开机自启 |
+| `canStart` | runner 可用、可发起启动 |
+| `installConflict` | 外部进程的在线版本与安装版本不一致（runner 启动的插件在注册时就会被严格拒绝） |
+
+未在线的安装记录通过独立的 `PluginInstalls` 列表展示（`id`、`displayName`、
+`version`、`runtime`、`engine`、`autostart`、`canStart`、`installedAt`）。
+在线卡片的 `runtime` / `engine` 取自安装记录：脚本插件显示“脚本 · JS”，
+原生进程或外部进程显示“原生进程”。
+
+## 12. 实现状态
+
+| 能力 | 状态 |
+|---|---|
+| 扩展协议注册、session、SSE、结果、blob | 已实现 |
+| 插件清单的 trigger / events / tools 校验 | 已实现 |
+| 触发器匹配、观察者分发、`triggered_plugin` | 已实现 |
+| `invoke` 分发视图与 `payload.reply` | 已实现 |
+| 宿主服务 `/calls` | 已实现 |
+| `tool.call` / `tool.result` | 已实现 |
+| 宿主服务授权（清单 `permissions`、注册弹窗、卡片内撤销） | 已实现 |
+| 插件会话白名单/黑名单 | 已实现 |
+| 插件数据目录分配 `data/plugins/<id>/` | 已实现 |
+| 插件声明式设置表单与 `config` 下发 | 已实现 |
+| 设置 schema 的数组/嵌套对象 JSON 编辑提交 | 已实现 |
+| 插件包安装、预览、哈希校验 | 已实现 |
+| runner 启动插件的运行时清单与安装清单严格核对 | 已实现 |
+| `relaybot-plugin-runner` 进程托管与日志 | 已实现 |
+| 插件卸载（保留/归档/清除数据目录） | 已实现 |
+| `history.query/get` 的 @ 关系与完整引用 | 已实现 |
+
+实现顺序见 `docs/host-architecture.md` 第 12 节。

@@ -1,0 +1,32 @@
+{{define "logs.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>日志</h1>
+    <div class="sub">宿主运行日志；与"数据"页分开，右下角日志浮层保留为任意页面的快捷入口</div>
+  </div>
+  <div class="page-head-actions">
+    <label class="checks"><input type="checkbox" data-log-follow checked> 跟随最新</label>
+  </div>
+</div>
+{{template "flash" .}}
+
+<div class="card">
+  <div class="log-page-toolbar">
+    <select data-log-level title="日志级别">
+      <option value="">全部级别</option>
+      <option value="DEBUG">DEBUG</option>
+      <option value="INFO">INFO</option>
+      <option value="WARN">WARN</option>
+      <option value="ERROR">ERROR</option>
+    </select>
+    <input type="search" data-log-search placeholder="grep 已加载日志…">
+    <button class="sm" type="button" data-log-refresh>刷新</button>
+    <span class="spacer"></span>
+    <span class="log-count" data-log-count></span>
+  </div>
+  <div class="log-view log-page-view" data-log-view tabindex="0"></div>
+  <div class="log-more" data-log-more hidden>加载更早的日志</div>
+  <div class="hint">级别与关键字只过滤已加载的行；"加载更早"向文件开头翻页。</div>
+</div>
+<script src="/assets/logs.js?v={{.Version}}" defer></script>
+{{template "foot" .}}{{end}}

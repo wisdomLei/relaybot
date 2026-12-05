@@ -83,6 +83,25 @@ func (s *Store) GetSetting(ctx context.Context, key string) (string, bool, error
 	return value, err == nil, err
 }
 
+// ListSettings returns every settings row. Routing reads the whole map because
+// it consults two keys per message and a per-key query would double the load.
+func (s *Store) ListSettings(ctx context.Context) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]string)
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		result[key] = value
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) SetSetting(ctx context.Context, key, value string) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO settings(key, value, updated_at) VALUES (?, ?, ?)

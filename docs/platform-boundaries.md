@@ -1,95 +1,93 @@
-# 平台层与适配器的边界
+# 平台层与适配器边界
 
-平台层（engine、web、hostcmd、pluginhost、store、blobstore、config 等 `internal/` 包）
-不 import 任何 `adapters/` 包。组装根是例外：`cmd/relaybot` 负责 new 出微信
-适配器、媒体目录和插件运行时、把实现注入平台，并管理进程生命周期。新增或移除
-渠道时，只有组装根和适配器目录需要改。
+宿主仓库里没有任何内置适配器。微信适配器、QQ 适配器都在
+`relaybot-adapters` 仓库，作为独立进程通过扩展协议接入。宿主启动后只有渠道
+注册表、消息引擎、存储、媒体目录、扩展协议和管理面板；没有渠道时也能正常运行。
 
 ## 依赖方向
 
 ```text
-adapters/wechat ──实现──▶ internal/directory.IDPolicy
-                ──实现──▶ internal/channelops.Backend
-                ──实现──▶ channel.Adapter
-                ──使用──▶ channel.BlobStore（入站落盘、出站读 blob）
-                ──持有──▶ 自己的管理页（Core 进程、登录、扫码）
+relaybot-adapters/<platform>
+  ├── 实现平台客户端、登录、扫码、事件翻译、出站执行
+  ├── import relaybot/channel
+  ├── import relaybot/channel/protocol
+  └── import relaybot/channel/extension
 
-adapters/golemplugin ──实现──▶ internal/pluginhost.Runtime / Client
-                     ──持有──▶ Golem SDK 客户端、反向 Host 服务
-                     ──互转──▶ internal/pluginabi（平台自有 ABI 模型）
+relaybot（宿主）
+  ├── channel/            公开的统一模型和扩展协议类型
+  ├── internal/engine     事件消费、媒体提升、持久化、分发
+  ├── internal/channelhub 渠道注册表、出站校验与分发
+  ├── internal/extserver  扩展协议服务端
+  ├── internal/store      SQLite
+  ├── internal/blobstore  媒体目录
+  └── internal/web        管理面板
 
-cmd/relaybot ──注入实现──▶ engine / web / supervisor / blobstore / extserver
-             ──挂载管理页──▶ web.MountAdapterPage
+relaybot-plugins/<plugin>
+  ├── import relaybot/channel/protocol
+  ├── import relaybot/channel/extension
+  └── 通过扩展协议注册为 kind = "plugin"
 ```
 
-登录、扫码、登出属于适配器职责。平台不提供这类接口，只消费适配器上报的
-`account.status`（落在 `internal/channelstatus`），并在面板里展示状态。适配器
-要提供管理界面时，自己实现 `http.Handler`，由组装根通过
-`web.MountAdapterPage` 挂到已鉴权的路径下；平台只负责鉴权和入口链接。
+规则：
 
-平台定义接口，适配器实现接口，组装根连接两者。平台包不得反过来 import
-`adapters/`；测试原则上不依赖真实适配器，改用局部 fake。插件进程的集成测试
-是明确例外，见文末“校验”。
+- 适配器和插件只依赖宿主公开包：`relaybot/channel`、
+  `relaybot/channel/protocol`、`relaybot/channel/extension`。
+- 适配器和插件绝不 import 宿主的 `internal/...`。
+- 宿主不 import 适配器或插件仓库，也不依赖它们的可执行文件。
+- 宿主不负责拉起、监督或重启适配器/插件进程；由外部部署方案负责。
 
-## 平台接口
+## 公开包
 
-| 接口 | 包 | 用途 | 实现 |
-|---|---|---|---|
-| `directory.Resolver` / `IDPolicy` | `internal/directory` | 群名解析、群 ID 规范化与校验、成员 ID 判定 | `adapters/wechat/directory.go` |
-| `channelops.Backend` | `internal/channelops` | 旧插件 ABI 需要的账号、发文本/图片、引用、图片下载 | `adapters/wechat/pluginbackend.go` |
-| `channel.Adapter` | `channel` | 统一的发送、会话、管理能力 | `adapters/wechat/adapter.go` |
-| `web.MountAdapterPage` | `internal/web` | 挂载适配器自己的管理页 | `adapters/wechat/console.go` |
-| `CoreConfig` | `adapters/wechat/config.go` | Core 可执行文件、工作目录、监听地址与就绪判断 | 适配器自己 |
-| `pluginhost.Runtime` / `Client` | `internal/pluginhost` | 启动插件进程、调用能力/命令、读取描述 | `adapters/golemplugin/runtime.go` |
-| 旧插件 ABI 模型 | `internal/pluginabi` | 错误类别、插件描述、命令树、能力请求/结果、调用消息 | `adapters/golemplugin/abi` 与 SDK 互转 |
+| 包 | 用途 |
+|---|---|
+| `relaybot/channel` | 统一消息模型、能力矩阵、blob 类型、错误哨兵 |
+| `relaybot/channel/protocol` | 扩展协议清单、帧、wire 类型、错误映射 |
+| `relaybot/channel/extension` | 扩展侧客户端：注册、会话、SSE、事件、blob |
 
-`channelhub`、`channelstatus` 是渠道中立的消息与会话抽象，适配器和扩展协议
-都写入它们。面板的渠道卡片只读 `channelstatus`，不询问任何适配器。
+`internal/` 下的包不是公开 API，适配器和插件不应依赖。
 
-## 旧插件 ABI 的收口
+## 平台细节的位置
 
-`internal/` 与 `cmd/` 的非测试代码已经不再 import `github.com/golemwx/sdk`。
-旧插件继续按原 ABI 运行，但边界只剩一个方向：
+- 登录、扫码、登出、Core 进程、平台媒体解析、平台重试和限流都在适配器。
+- 宿主只消费 `account.status` 和 `message.created`，不主动登录、不反查平台。
+- 平台原生消息 ID 只出现在适配器的 `MessageRef` 和 `RestoreData` 里；宿主不解释。
+- 平台特有入站内容放 `Passthrough`；宿主只存储和展示，不参与业务判断。
+- 名称、群成员、引用内容由适配器在事件里上报；宿主不提供 `contacts.resolve`。
+- 所有渠道统一使用 `<channelId>/<nativeId>` 作用域；适配器只处理原生 ID。
 
-- `internal/pluginabi` 是平台自有的模型（错误、描述、命令树、能力、调用消息），
-  engine、router、store、web、pluginhost 只依赖它。
-- `adapters/golemplugin` 是唯一持有 SDK 的包：它实现
-  `pluginhost.Runtime`，用 SDK 启动子进程、提供反向 Host 能力、转换描述与错误。
-  开发桥和开发机宿主已删除。
-- `hostcap` 也移入 `adapters/golemplugin/hostcap`，发消息仍经
-  `channelops.Backend` 交给渠道适配器（当前是微信 Core）。
+## 扩展协议
 
-因此“插件 ABI 自有化”剩下的是协议迁移：把插件进程从 go-plugin 换成扩展协议
-的 `invoke`/`calls`，之后才能删除 `third_party/golem-sdk`。这不再是平台层的
-包依赖问题。
+适配器和插件共用同一套注册、session、鉴权、设置页和 blob 端点：
 
-## 仍存在的耦合
+- 扩展进程拨宿主，宿主不拨扩展。
+- 注册清单声明 `kind`、`id`、渠道/事件/能力（适配器）或触发器/事件/工具
+  （插件）。
+- 宿主通过 SSE 下发命令，扩展通过 HTTP 返回结果。
+- 原始媒体通过宿主 blob 端点整文件上传/下载。
+- 协议版本是 `relaybot.ext/v1`；不匹配直接拒绝，不降级。
 
-以下不是“平台 import 适配器”，但仍是历史兼容项：
+v1 只有会话插件，没有进程内插件。旧插件栈（Golem SDK ABI、`pluginhost`、
+`pluginabi`、`router`、`perm`、`hostcmd`、内置插件）已整体删除，不要恢复。
 
-1. **兼容性设置键。** 平台仍读取旧的 `owner_wxid` 作为 `owner_ids` 的
-   回退；这是数据兼容，不是包依赖。
-2. **旧插件 ABI。** 插件进程仍然按 Golem SDK 的 go-plugin ABI 运行；插件看到
-   的下载接口仍带平台透传字段，由 `adapters/golemplugin/hostcap` 转交给
-   `channelops.Backend`。迁移到扩展协议的 `invoke`/`calls` 后才能收口。
+## 已中立化的部分
 
-数据列和媒体接口已经中立化：消息表使用 `channel_id`/`external_id`，入站媒体
-通过 `channel.BlobStore` 落盘，`plugins/archive` 不再 import 微信适配器。
+- 消息表使用 `channel_id` / `external_id` / `conversation_id`，没有平台原始
+  `core_key` / `core_id` 列。
+- 入站媒体通过 `channel.BlobStore` 落盘，engine 在入库前把暂存 blob 提升为
+  永久 blob；适配器和插件共用同一个媒体目录。
+- 宿主事件入口只有 `channel.Event`；平台原始结构留在适配器的
+  `Passthrough` / `MessageRef.RestoreData` 中。
+- 触发、唤醒、观察者分发、宿主服务和权限都在宿主；适配器不参与。
 
 ## 校验
 
 ```bash
-# 应为空（测试除外）
-grep -rn '"relaybot/adapters/' --include='*.go' internal | grep -v '_test.go'
+# 应为空：宿主不 import 任何适配器仓库
+grep -rn '"relaybot/adapters/' --include='*.go' . | grep -v '_test.go'
 
-# 应为空：平台与组装根的非测试代码不 import 旧插件 SDK
-grep -rn 'golemwx/sdk' --include='*.go' internal cmd | grep -v '_test.go'
+# 应为空：宿主不 import 旧 Golem SDK
+grep -rn 'golemwx/sdk' --include='*.go' . | grep -v '_test.go'
 
-# 只有组装根可以失败
-grep -rn '"relaybot/adapters/wechat' --include='*.go' . | grep -v '/adapters/wechat/'
+# 应为空：适配器和插件不 import 宿主 internal
+grep -rn '"relaybot/internal/' --include='*.go' ../relaybot-adapters ../relaybot-plugins
 ```
-
-测试侧有一个明确例外：`internal/pluginhost/sdk_runtime_test.go` 注入
-`adapters/golemplugin/hostcap` 来跑 Windows 真实子进程的安装/回滚集成测试。
-另一个进程沙箱集成测试已随运行时迁到
-`adapters/golemplugin/pluginproc_runner_test.go`。测试代码不进入发布构建。

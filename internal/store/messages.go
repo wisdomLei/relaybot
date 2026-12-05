@@ -51,6 +51,10 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 	if message.MessageType == "" {
 		message.MessageType = "text"
 	}
+	recalledAt := ""
+	if message.Recalled && !message.RecalledAt.IsZero() {
+		recalledAt = formatTime(message.RecalledAt)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
@@ -127,17 +131,22 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 		INSERT OR IGNORE INTO messages(
 			channel_id, external_id, event_id, conversation_id, chat_type, room_id,
 			sender_id, sender_name, direction, kind, message_type, body, ai_text,
-			segments_json, passthrough_json, reply_to_id,
-			timestamp, mentioned, quoted_bot, quote_sender, quote_text, send_result,
-			ignored, ignore_reason, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			segments_json, passthrough_json, restore_data, reply_to_id,
+			mentions_json, quote_json,
+			timestamp, mentioned, quoted_bot, quote_sender, quote_text, triggered_plugin,
+			recalled, recalled_at, recalled_by, recall_reason,
+			send_result, ignored, ignore_reason, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		message.ChannelID, message.ExternalID, message.EventID, message.ConversationID,
 		message.ChatType, message.RoomID, message.SenderID, message.SenderName,
 		message.Direction, message.Kind, message.MessageType, message.Body, message.AIText,
-		message.SegmentsJSON, message.PassthroughJSON, message.ReplyToID,
+		message.SegmentsJSON, message.PassthroughJSON, message.RestoreData, message.ReplyToID,
+		message.MentionsJSON, message.QuoteJSON,
 		formatTime(message.Timestamp), boolInt(message.Mentioned), boolInt(message.QuotedBot),
-		message.QuoteSender, message.QuoteText, message.SendResult, boolInt(message.Ignored),
-		message.IgnoreReason, formatTime(message.CreatedAt))
+		message.QuoteSender, message.QuoteText, message.TriggeredPlugin,
+		boolInt(message.Recalled), recalledAt, message.RecalledBy, message.RecallReason,
+		message.SendResult, boolInt(message.Ignored), message.IgnoreReason,
+		formatTime(message.CreatedAt))
 	if err != nil {
 		return 0, false, fmt.Errorf("save message: %w", err)
 	}
@@ -162,6 +171,9 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 				return 0, false, err
 			}
 		}
+		if err := applyPendingRecall(ctx, tx, message.ChannelID, message.ExternalID, id); err != nil {
+			return 0, false, err
+		}
 		if err := tx.Commit(); err != nil {
 			return 0, false, err
 		}
@@ -171,10 +183,42 @@ func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64,
 	if err != nil {
 		return 0, false, err
 	}
+	if err := applyPendingRecall(ctx, tx, message.ChannelID, message.ExternalID, id); err != nil {
+		return 0, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, false, err
 	}
 	return id, true, nil
+}
+
+// applyPendingRecall marks a just-inserted message recalled when a recall event
+// arrived before its message.created event. It runs inside SaveMessage's write
+// transaction; SQLite serialises the two paths, so either this sees the pending
+// row or MarkMessageRecalled sees the message row.
+func applyPendingRecall(ctx context.Context, tx *sql.Tx, channelID, externalID string, id int64) error {
+	var recalledAt, recalledBy, reason string
+	err := tx.QueryRowContext(ctx, `
+		SELECT recalled_at, recalled_by, recall_reason FROM pending_message_recalls
+		WHERE channel_id=? AND external_id=?`, channelID, externalID).
+		Scan(&recalledAt, &recalledBy, &reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read pending recall: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE messages SET recalled=1, recalled_at=?, recalled_by=?, recall_reason=?
+		WHERE id=? AND recalled=0`, recalledAt, recalledBy, reason, id); err != nil {
+		return fmt.Errorf("apply pending recall: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM pending_message_recalls WHERE channel_id=? AND external_id=?`,
+		channelID, externalID); err != nil {
+		return fmt.Errorf("clear pending recall: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) MarkIgnored(ctx context.Context, id int64, reason string) error {
@@ -186,6 +230,14 @@ func (s *Store) MarkIgnored(ctx context.Context, id int64, reason string) error 
 
 func (s *Store) SetSendResult(ctx context.Context, id int64, result string) error {
 	_, err := s.db.ExecContext(ctx, "UPDATE messages SET send_result=? WHERE id=?", result, id)
+	return err
+}
+
+// SetTriggeredPlugin records which plugin a message triggered. It is the only
+// dispatch metadata persisted on the message; trigger name, args and errors go
+// to logs.
+func (s *Store) SetTriggeredPlugin(ctx context.Context, id int64, plugin string) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE messages SET triggered_plugin=? WHERE id=?", plugin, id)
 	return err
 }
 
@@ -269,9 +321,10 @@ func (s *Store) ListMessagesAscending(ctx context.Context, filter domain.Message
 		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
 		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
 		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
-		       m.passthrough_json, m.reply_to_id, m.timestamp,
-		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.send_result,
-		       m.ignored, m.ignore_reason, m.created_at,
+		       m.passthrough_json, m.mentions_json, m.quote_json, m.restore_data, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.triggered_plugin,
+		       m.recalled, m.recalled_at, m.recalled_by, m.recall_reason,
+		       m.send_result, m.ignored, m.ignore_reason, m.created_at,
 		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
 		                NULLIF(gc.display_name,''), '') AS conversation_name
 		FROM messages m
@@ -311,9 +364,10 @@ func (s *Store) SearchMessages(ctx context.Context, filter domain.MessageFilter)
 		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
 		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
 		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
-		       m.passthrough_json, m.reply_to_id, m.timestamp,
-		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.send_result,
-		       m.ignored, m.ignore_reason, m.created_at,
+		       m.passthrough_json, m.mentions_json, m.quote_json, m.restore_data, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.triggered_plugin,
+		       m.recalled, m.recalled_at, m.recalled_by, m.recall_reason,
+		       m.send_result, m.ignored, m.ignore_reason, m.created_at,
 		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
 		                NULLIF(gc.display_name,''), '') AS conversation_name
 		FROM messages m
@@ -340,6 +394,35 @@ func (s *Store) SearchMessages(ctx context.Context, filter domain.MessageFilter)
 	return result, rows.Err()
 }
 
+// MessageByID loads one message inside a channel. Plugin-visible history is
+// always channel-scoped, so both the row id and channel must match.
+func (s *Store) MessageByID(ctx context.Context, id int64, channelID string) (domain.Message, bool, error) {
+	var item domain.Message
+	row := s.db.QueryRowContext(ctx, `
+		SELECT m.id, m.channel_id, m.external_id, m.event_id, m.conversation_id, m.chat_type, m.room_id,
+		       m.sender_id,
+		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
+		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
+		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
+		       m.passthrough_json, m.mentions_json, m.quote_json, m.restore_data, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.triggered_plugin,
+		       m.recalled, m.recalled_at, m.recalled_by, m.recall_reason,
+		       m.send_result, m.ignored, m.ignore_reason, m.created_at,
+		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
+		                NULLIF(gc.display_name,''), '') AS conversation_name
+		FROM messages m
+		LEFT JOIN contacts c ON c.username = m.sender_id
+		LEFT JOIN room_members rm ON rm.room_id = m.room_id AND rm.username = m.sender_id
+		LEFT JOIN conversations conv ON conv.id = m.conversation_id
+		LEFT JOIN contacts gc ON gc.username = m.conversation_id
+		WHERE m.id=? AND m.channel_id=?`, id, channelID)
+	item, err := scanMessage(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, false, nil
+	}
+	return item, err == nil, err
+}
+
 func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilter, writer io.Writer) error {
 	where, args := messageWhere(filter)
 	rows, err := s.db.QueryContext(ctx, `
@@ -350,6 +433,7 @@ func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilt
 		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
 		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
 		       m.direction, m.message_type, m.body, m.timestamp, m.mentioned, m.quoted_bot,
+		       m.recalled, m.recalled_at, m.recalled_by, m.recall_reason,
 		       m.ignored, m.ignore_reason
 		FROM messages m
 		LEFT JOIN contacts c ON c.username = m.sender_id
@@ -365,24 +449,27 @@ func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilt
 	if err := csvWriter.Write([]string{
 		"id", "conversation_id", "conversation_name", "chat_type", "room_id", "sender_id", "sender_name",
 		"direction", "message_type", "body", "timestamp", "mentioned", "quoted_bot",
-		"ignored", "ignore_reason",
+		"recalled", "recalled_at", "recalled_by", "recall_reason", "ignored", "ignore_reason",
 	}); err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id int64
 		var conversationID, conversationName, chatType, roomID, senderID, senderName, direction string
-		var messageType, body, timestamp, ignoreReason string
-		var mentioned, quotedBot, ignored int
+		var messageType, body, timestamp, recalledAt, recalledBy, recallReason, ignoreReason string
+		var mentioned, quotedBot, recalled, ignored int
 		if err := rows.Scan(&id, &conversationID, &conversationName, &chatType, &roomID, &senderID,
 			&senderName, &direction, &messageType, &body, &timestamp,
-			&mentioned, &quotedBot, &ignored, &ignoreReason); err != nil {
+			&mentioned, &quotedBot, &recalled, &recalledAt, &recalledBy, &recallReason,
+			&ignored, &ignoreReason); err != nil {
 			return err
 		}
 		if err := csvWriter.Write([]string{
 			strconv.FormatInt(id, 10), conversationID, conversationName, chatType, roomID, senderID,
 			senderName, direction, messageType, body, timestamp,
-			strconv.Itoa(mentioned), strconv.Itoa(quotedBot), strconv.Itoa(ignored), ignoreReason,
+			strconv.Itoa(mentioned), strconv.Itoa(quotedBot),
+			strconv.Itoa(recalled), recalledAt, recalledBy, recallReason,
+			strconv.Itoa(ignored), ignoreReason,
 		}); err != nil {
 			return err
 		}
@@ -539,25 +626,33 @@ func (s *Store) MessageSenderOptions(ctx context.Context, limit int) ([]Particip
 	return result, rows.Err()
 }
 
-func scanMessage(rows *sql.Rows) (domain.Message, error) {
+// rowScanner is satisfied by both *sql.Row and *sql.Rows.
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanMessage(rows rowScanner) (domain.Message, error) {
 	var item domain.Message
-	var timestamp, createdAt string
-	var mentioned, quotedBot, ignored int
+	var timestamp, recalledAt, createdAt string
+	var mentioned, quotedBot, recalled, ignored int
 	err := rows.Scan(
 		&item.ID, &item.ChannelID, &item.ExternalID, &item.EventID, &item.ConversationID,
 		&item.ChatType, &item.RoomID, &item.SenderID, &item.SenderName, &item.Direction,
 		&item.Kind, &item.MessageType, &item.Body, &item.AIText, &item.SegmentsJSON,
-		&item.PassthroughJSON, &item.ReplyToID, &timestamp, &mentioned,
-		&quotedBot, &item.QuoteSender, &item.QuoteText, &item.SendResult, &ignored,
-		&item.IgnoreReason, &createdAt, &item.ConversationName,
+		&item.PassthroughJSON, &item.MentionsJSON, &item.QuoteJSON, &item.RestoreData, &item.ReplyToID, &timestamp, &mentioned,
+		&quotedBot, &item.QuoteSender, &item.QuoteText, &item.TriggeredPlugin,
+		&recalled, &recalledAt, &item.RecalledBy, &item.RecallReason,
+		&item.SendResult, &ignored, &item.IgnoreReason, &createdAt, &item.ConversationName,
 	)
 	if err != nil {
 		return item, err
 	}
 	item.Timestamp = parseTime(timestamp)
+	item.RecalledAt = parseTime(recalledAt)
 	item.CreatedAt = parseTime(createdAt)
 	item.Mentioned = scanBool(mentioned)
 	item.QuotedBot = scanBool(quotedBot)
+	item.Recalled = scanBool(recalled)
 	item.Ignored = scanBool(ignored)
 	return item, nil
 }
@@ -574,7 +669,6 @@ func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
 		{"SELECT COUNT(*) FROM messages WHERE ignored=1", &stats.Ignored},
 		{"SELECT COUNT(*) FROM conversations", &stats.Conversations},
 		{"SELECT COUNT(*) FROM contacts", &stats.Contacts},
-		{"SELECT COUNT(*) FROM plugin_calls", &stats.PluginCalls},
 	}
 	for _, entry := range queries {
 		if err := s.db.QueryRowContext(ctx, entry.query).Scan(entry.value); err != nil {
@@ -586,37 +680,13 @@ func (s *Store) Stats(ctx context.Context) (domain.Stats, error) {
 
 func (s *Store) GetConversation(ctx context.Context, id string) (domain.Conversation, bool, error) {
 	var conversation domain.Conversation
-	var noMention int
 	err := s.db.QueryRowContext(ctx,
-		"SELECT id, chat_type, title, no_mention FROM conversations WHERE id=?", id).
-		Scan(&conversation.ID, &conversation.ChatType, &conversation.Title, &noMention)
+		"SELECT id, chat_type, title FROM conversations WHERE id=?", id).
+		Scan(&conversation.ID, &conversation.ChatType, &conversation.Title)
 	if errors.Is(err, sql.ErrNoRows) {
 		return conversation, false, nil
 	}
-	if err != nil {
-		return conversation, false, err
-	}
-	conversation.NoMention = scanBool(noMention)
-	return conversation, true, nil
-}
-
-func (s *Store) ConversationNoMention(ctx context.Context, id string) (bool, error) {
-	var noMention int
-	err := s.db.QueryRowContext(ctx, "SELECT no_mention FROM conversations WHERE id=?", id).Scan(&noMention)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return scanBool(noMention), err
-}
-
-func (s *Store) SetNoMention(ctx context.Context, id string, enabled bool) error {
-	now := nowText()
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO conversations(id, chat_type, no_mention, created_at, updated_at)
-		VALUES (?, 'group', ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET no_mention=excluded.no_mention, updated_at=excluded.updated_at`,
-		id, boolInt(enabled), now, now)
-	return err
+	return conversation, err == nil, err
 }
 
 func (s *Store) ListConversations(ctx context.Context) ([]domain.Conversation, error) {
@@ -628,7 +698,7 @@ func (s *Store) ListGroupConversations(ctx context.Context) ([]domain.Conversati
 }
 
 func (s *Store) listConversations(ctx context.Context, chatType string) ([]domain.Conversation, error) {
-	query := `SELECT id, chat_type, title, no_mention FROM conversations`
+	query := `SELECT id, chat_type, title FROM conversations`
 	args := []any(nil)
 	if chatType != "" {
 		query += ` WHERE chat_type=?`
@@ -643,11 +713,9 @@ func (s *Store) listConversations(ctx context.Context, chatType string) ([]domai
 	var conversations []domain.Conversation
 	for rows.Next() {
 		var item domain.Conversation
-		var noMention int
-		if err := rows.Scan(&item.ID, &item.ChatType, &item.Title, &noMention); err != nil {
+		if err := rows.Scan(&item.ID, &item.ChatType, &item.Title); err != nil {
 			return nil, err
 		}
-		item.NoMention = scanBool(noMention)
 		conversations = append(conversations, item)
 	}
 	return conversations, rows.Err()
@@ -870,16 +938,6 @@ func (s *Store) GroupContactIDs(ctx context.Context) ([]string, error) {
 		result = append(result, username)
 	}
 	return result, rows.Err()
-}
-
-func (s *Store) RecordPluginCall(ctx context.Context, pluginID, traceID, kind, conversationID, senderID, outcome, errorText string, started time.Time, duration time.Duration) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO plugin_calls(plugin_id, trace_id, kind, conversation_id, sender_id,
-			started_at, duration_ms, outcome, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		pluginID, traceID, kind, conversationID, senderID, formatTime(started),
-		duration.Milliseconds(), outcome, errorText)
-	return err
 }
 
 // LegacyMessagePlaceholder is the safe fallback for rows saved before ai_text

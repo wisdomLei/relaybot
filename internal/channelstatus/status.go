@@ -26,11 +26,48 @@ type Status struct {
 type Registry struct {
 	mu       sync.RWMutex
 	statuses map[channel.ChannelID]Status
+	accounts map[channel.ChannelID]channel.Account
 	now      func() time.Time
 }
 
 func New() *Registry {
-	return &Registry{statuses: make(map[channel.ChannelID]Status), now: time.Now}
+	return &Registry{
+		statuses: make(map[channel.ChannelID]Status),
+		accounts: make(map[channel.ChannelID]channel.Account),
+		now:      time.Now,
+	}
+}
+
+// SetAccount records the bot account advertised in an adapter manifest. It is
+// available before the first account.status event, which is what wake and quote
+// decisions need.
+func (r *Registry) SetAccount(id channel.ChannelID, account channel.Account) {
+	if r == nil || id == "" || account.ID == "" {
+		return
+	}
+	now := r.now()
+	r.mu.Lock()
+	r.accounts[id] = account
+	status := r.statuses[id]
+	if status.ChannelID == "" {
+		status.ChannelID = id
+		status.Since = now
+	}
+	status.Account = account
+	status.UpdatedAt = now
+	r.statuses[id] = status
+	r.mu.Unlock()
+}
+
+// Account returns the bot account for a channel, if one has been advertised.
+func (r *Registry) Account(id channel.ChannelID) (channel.Account, bool) {
+	if r == nil {
+		return channel.Account{}, false
+	}
+	r.mu.RLock()
+	account, ok := r.accounts[id]
+	r.mu.RUnlock()
+	return account, ok
 }
 
 // Set records the latest state for a channel. Missing Since is filled with the
@@ -49,6 +86,9 @@ func (r *Registry) Set(id channel.ChannelID, status channel.AccountStatus) {
 		// Repeated polls of an unchanged state must not move "since" forward;
 		// only a state transition starts a new interval.
 		status.Since = previous.Since
+	}
+	if status.Account.ID != "" {
+		r.accounts[id] = status.Account
 	}
 	r.statuses[id] = Status{
 		ChannelID: id,
@@ -70,6 +110,7 @@ func (r *Registry) Forget(id channel.ChannelID) {
 	}
 	r.mu.Lock()
 	delete(r.statuses, id)
+	delete(r.accounts, id)
 	r.mu.Unlock()
 }
 

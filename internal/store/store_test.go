@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -174,91 +173,6 @@ func TestSaveGroupMessagePersistsConversationTitleAndContact(t *testing.T) {
 	name, _, found, _ = store.Contact(ctx, "wxid_friend")
 	if !found || name != "李四" {
 		t.Fatalf("private contact = %q, %v", name, found)
-	}
-}
-
-func TestNormalizePascalCaseDescriptor(t *testing.T) {
-	raw, err := NormalizeDescriptorJSON([]byte(`{
-		"Metadata":{"ID":"ai","Name":"AI","Version":"1.0.0"},
-		"Commands":{"Roots":[{"Name":"admin","Aliases":["a"],"Scope":2,
-			"Children":[{"Name":"reload","Aliases":["r"]}]}]},
-		"Capabilities":[{"Name":"RELAYBOT.KEYWORD.INVOKE.V1"}],
-		"HasConfig":true
-	}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(raw, `"id":"ai"`) {
-		t.Fatalf("normalized descriptor lost metadata: %s", raw)
-	}
-	if !strings.Contains(raw, `"name":"relaybot.keyword.invoke.v1"`) ||
-		!strings.Contains(raw, `"Roots":[`) || !strings.Contains(raw, `"Children":[`) {
-		t.Fatalf("normalized descriptor lost nested fields: %s", raw)
-	}
-}
-
-func TestGroupNoMentionReturnedWithConversation(t *testing.T) {
-	store := testStore(t)
-	ctx := context.Background()
-	if err := store.SetNoMention(ctx, "room@chatroom", true); err != nil {
-		t.Fatal(err)
-	}
-	groups, err := store.ListGroupConversations(ctx)
-	if err != nil || len(groups) != 1 || !groups[0].NoMention {
-		t.Fatalf("unexpected groups: %#v %v", groups, err)
-	}
-}
-
-func TestACLDenyAndAllowLists(t *testing.T) {
-	rules := []domain.ACLRule{
-		{Effect: "allow", Scope: "group", GroupID: "allowed@chatroom"},
-		{Effect: "allow", Scope: "member", GroupID: "allowed@chatroom", Subject: "alice"},
-		{Effect: "deny", Scope: "member", GroupID: "allowed@chatroom", Subject: "alice"},
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "allowed@chatroom", "alice") {
-		t.Fatal("explicit member deny must win")
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "allowed@chatroom", "bob") {
-		t.Fatal("member allow list must exclude other members")
-	}
-	if !AclAllows(nil, nil, domain.ChatGroup, "any@chatroom", "alice") {
-		t.Fatal("empty lists must allow all")
-	}
-}
-
-func TestACLGroupScopedMemberListsDoNotLeak(t *testing.T) {
-	rules := []domain.ACLRule{
-		{Effect: "allow", Scope: "member", GroupID: "one@chatroom", Subject: "alice"},
-	}
-	if !AclAllows(rules, nil, domain.ChatGroup, "one@chatroom", "alice") {
-		t.Fatal("alice should be allowed in the configured group")
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "one@chatroom", "bob") {
-		t.Fatal("bob should be excluded by the group-local member allow list")
-	}
-	if !AclAllows(rules, nil, domain.ChatGroup, "two@chatroom", "bob") {
-		t.Fatal("another group must not inherit one group's member allow list")
-	}
-}
-
-func TestACLGroupAllowListAndDenyPrecedence(t *testing.T) {
-	rules := []domain.ACLRule{
-		{Effect: "allow", Scope: "group", GroupID: "one@chatroom"},
-		{Effect: "deny", Scope: "member", GroupID: "one@chatroom", Subject: "bob"},
-		{Effect: "allow", Scope: "member", GroupID: "one@chatroom", Subject: "bob"},
-		{Effect: "allow", Scope: "role", GroupID: "one@chatroom", Subject: "moderator"},
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "two@chatroom", "alice") {
-		t.Fatal("group allow list must exclude groups that are not listed")
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "one@chatroom", "bob") {
-		t.Fatal("explicit deny must beat a matching allow")
-	}
-	if !AclAllows(rules, []string{"moderator"}, domain.ChatGroup, "one@chatroom", "carol") {
-		t.Fatal("matching local role should be allowed")
-	}
-	if AclAllows(rules, nil, domain.ChatGroup, "one@chatroom", "carol") {
-		t.Fatal("member/role allow list should exclude unmatched members")
 	}
 }
 

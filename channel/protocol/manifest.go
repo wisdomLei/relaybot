@@ -11,8 +11,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // Version is the only protocol version this package implements. It is sent in
@@ -32,6 +35,56 @@ const (
 	KindPlugin  Kind = "plugin"
 )
 
+// Plugin conversation access modes. A plugin either only serves the listed
+// conversations (whitelist) or serves everything except the listed ones
+// (blacklist). Missing declaration means blacklist, the safer default.
+const (
+	AccessWhitelist = "whitelist"
+	AccessBlacklist = "blacklist"
+)
+
+// Plugin data scopes. Delivery access (whitelist/blacklist) answers whether a
+// conversation may wake the plugin; data and send scopes answer what the plugin
+// may read and write through host services. A declaration is a request, not a
+// grant: an administrator must approve "all".
+const (
+	ScopeScoped = "scoped"
+	ScopeAll    = "all"
+)
+
+// AccessContribution is the plugin's declared conversation access mode and the
+// data/send scopes it applies for. The conversation list itself is host-side
+// configuration, not part of the manifest.
+type AccessContribution struct {
+	Mode      string `json:"mode,omitempty"`
+	DataScope string `json:"dataScope,omitempty"`
+	SendScope string `json:"sendScope,omitempty"`
+}
+
+// AccessMode returns the effective mode, defaulting to blacklist.
+func (m Manifest) AccessMode() string {
+	if m.Access != nil && strings.TrimSpace(m.Access.Mode) == AccessWhitelist {
+		return AccessWhitelist
+	}
+	return AccessBlacklist
+}
+
+// DataScope returns the requested data scope, defaulting to scoped.
+func (m Manifest) DataScope() string {
+	if m.Access != nil && strings.TrimSpace(m.Access.DataScope) == ScopeAll {
+		return ScopeAll
+	}
+	return ScopeScoped
+}
+
+// SendScope returns the requested send scope, defaulting to scoped.
+func (m Manifest) SendScope() string {
+	if m.Access != nil && strings.TrimSpace(m.Access.SendScope) == ScopeAll {
+		return ScopeAll
+	}
+	return ScopeScoped
+}
+
 // Manifest is what an extension sends when it registers. It is a contract: the
 // host validates outbound requests against Capabilities before they are sent.
 type Manifest struct {
@@ -48,13 +101,70 @@ type Manifest struct {
 	Keywords       []string              `json:"keywords,omitempty"`
 	WakeWords      []string              `json:"wakeWords,omitempty"`
 	Settings       *SettingsContribution `json:"settings,omitempty"`
+	// Access is a plugin's declared conversation access mode. Adapters leave it
+	// empty; the host ignores it for adapter manifests.
+	Access *AccessContribution `json:"access,omitempty"`
+	// Services are external pages the extension process serves itself. The host
+	// only links to them; it never embeds or proxies them.
+	Services []ServiceDescriptor `json:"services,omitempty"`
+
+	// Trigger is a plugin's single dispatch trigger. Empty means the plugin is
+	// observer-only. Global uniqueness is enforced by the host dispatch table.
+	Trigger string `json:"trigger,omitempty"`
+	// Tools are the tools a plugin exposes to the host and other plugins.
+	Tools []ToolDescriptor `json:"tools,omitempty"`
+	// Permissions are the host services a plugin applies for at registration.
+	// Every name must be a known host service; the administrator decides each
+	// one in the panel. An empty list means the plugin cannot call the host.
+	Permissions []string `json:"permissions,omitempty"`
+}
+
+// HostServices is the complete v1 set of host services a plugin may request or
+// call. It lives in the protocol package because it is part of the wire
+// contract: a manifest naming anything else is rejected at registration.
+var HostServices = map[string]bool{
+	"history.query":    true,
+	"history.get":      true,
+	"media.read":       true,
+	"media.put":        true,
+	"message.send":     true,
+	"message.recall":   true,
+	"tools.list":       true,
+	"tools.call":       true,
+	"channels.list":    true,
+	"capabilities.get": true,
+}
+
+// ToolDescriptor declares one plugin tool. InputSchema is JSON Schema; the host
+// validates calls before forwarding them.
+type ToolDescriptor struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
 // ChannelDescriptor is one channel instance an adapter can serve. A single
 // adapter process may register several (for example two accounts).
 type ChannelDescriptor struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"`
+	ID      string            `json:"id"`
+	Name    string            `json:"name,omitempty"`
+	Account Account           `json:"account,omitempty"`
+	Login   *LoginDescription `json:"login,omitempty"`
+}
+
+// LoginDescription lists the login flows an adapter offers for a channel. The
+// host renders the form and forwards input; it does not manage the login
+// session itself.
+type LoginDescription struct {
+	Methods []string `json:"methods,omitempty"`
+}
+
+// ServiceDescriptor is one external page an extension process serves. URLs are
+// opened in a new browser tab, never in an iframe.
+type ServiceDescriptor struct {
+	ID    string `json:"id"`
+	Title string `json:"title,omitempty"`
+	URL   string `json:"url"`
 }
 
 // CommandDescriptor describes a slash command contributed by a plugin.
@@ -160,13 +270,80 @@ type RegisterResponse struct {
 
 var (
 	manifestID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
+	toolName   = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	eventNames = map[string]bool{
 		"message.created":  true,
 		"message.recalled": true,
 		"account.status":   true,
 		"unknown":          true,
 	}
+	// pluginEvents is the v1 plugin event set. account.status is host-internal;
+	// a plugin receives message.recalled only when it subscribes to it.
+	pluginEvents = map[string]bool{
+		"message.created":  true,
+		"message.recalled": true,
+	}
 )
+
+var loginMethods = map[string]bool{"qr": true, "password": true}
+
+func validateLoginMethods(methods []string) error {
+	seen := make(map[string]bool, len(methods))
+	for _, method := range methods {
+		value := strings.TrimSpace(method)
+		if !loginMethods[value] {
+			return fmt.Errorf("unknown login method %q", method)
+		}
+		if seen[value] {
+			return fmt.Errorf("duplicate login method %q", value)
+		}
+		seen[value] = true
+	}
+	return nil
+}
+
+// validateServices accepts only pages a browser can open safely. Remote hosts
+// must use https; plain http is allowed only for loopback, where the adapter
+// actually runs. Credentials in the URL are rejected: the panel renders these
+// links as-is.
+func validateServices(services []ServiceDescriptor) error {
+	seen := make(map[string]bool, len(services))
+	for _, service := range services {
+		id := strings.TrimSpace(service.ID)
+		if !manifestID.MatchString(id) {
+			return fmt.Errorf("protocol: invalid service id %q", service.ID)
+		}
+		if seen[id] {
+			return fmt.Errorf("protocol: duplicate service id %q", id)
+		}
+		seen[id] = true
+		if len([]rune(service.Title)) > 80 {
+			return fmt.Errorf("protocol: service %q title is too long", id)
+		}
+		raw := strings.TrimSpace(service.URL)
+		if raw == "" || len(raw) > 2048 {
+			return fmt.Errorf("protocol: service %q has an invalid url", id)
+		}
+		parsed, err := url.Parse(raw)
+		if err != nil || parsed.Host == "" || parsed.User != nil {
+			return fmt.Errorf("protocol: service %q has an invalid url", id)
+		}
+		switch parsed.Scheme {
+		case "https":
+		case "http":
+			host := parsed.Hostname()
+			if host != "localhost" {
+				ip := net.ParseIP(host)
+				if ip == nil || !ip.IsLoopback() {
+					return fmt.Errorf("protocol: service %q must use https unless it points at loopback", id)
+				}
+			}
+		default:
+			return fmt.Errorf("protocol: service %q must use http or https", id)
+		}
+	}
+	return nil
+}
 
 // Validate checks the fields the host relies on before accepting a session.
 // Unknown fields are ignored by encoding/json; this only rejects ambiguous or
@@ -188,6 +365,9 @@ func (m Manifest) Validate() error {
 	}
 	if m.Settings != nil && len(m.Settings.Schema) > 0 && !json.Valid(m.Settings.Schema) {
 		return errors.New("protocol: settings schema is not valid JSON")
+	}
+	if err := validateServices(m.Services); err != nil {
+		return err
 	}
 	for _, event := range m.Events {
 		if !eventNames[event] {
@@ -213,6 +393,79 @@ func (m Manifest) Validate() error {
 				return fmt.Errorf("protocol: duplicate channel id %q", ch.ID)
 			}
 			seen[ch.ID] = true
+			if ch.Login != nil {
+				if err := validateLoginMethods(ch.Login.Methods); err != nil {
+					return fmt.Errorf("protocol: channel %q: %w", ch.ID, err)
+				}
+			}
+		}
+	}
+	if m.Kind == KindPlugin {
+		if err := m.validatePlugin(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m Manifest) validatePlugin() error {
+	if len(m.Channels) > 0 {
+		return errors.New("protocol: plugin must not declare channels")
+	}
+	if m.Access != nil {
+		mode := strings.TrimSpace(m.Access.Mode)
+		if mode != "" && mode != AccessWhitelist && mode != AccessBlacklist {
+			return fmt.Errorf("protocol: unknown access mode %q", mode)
+		}
+		for _, scope := range []struct {
+			name  string
+			value string
+		}{
+			{"dataScope", m.Access.DataScope},
+			{"sendScope", m.Access.SendScope},
+		} {
+			value := strings.TrimSpace(scope.value)
+			if value != "" && value != ScopeScoped && value != ScopeAll {
+				return fmt.Errorf("protocol: unknown %s %q", scope.name, value)
+			}
+		}
+	}
+	if m.Capabilities != nil {
+		return errors.New("protocol: plugin must not declare channel capabilities")
+	}
+	for _, event := range m.Events {
+		if !pluginEvents[event] {
+			return fmt.Errorf("protocol: event type %q is not available to plugins in v1", event)
+		}
+	}
+	trigger := strings.TrimSpace(m.Trigger)
+	if trigger != "" {
+		if strings.ContainsFunc(trigger, unicode.IsSpace) {
+			return fmt.Errorf("protocol: trigger %q must be a single token", trigger)
+		}
+		if trigger == "bot" || trigger == "/bot" {
+			return fmt.Errorf("protocol: trigger %q is reserved by the host", trigger)
+		}
+	}
+	seen := make(map[string]bool, len(m.Tools))
+	for _, tool := range m.Tools {
+		name := strings.TrimSpace(tool.Name)
+		if !toolName.MatchString(name) {
+			return fmt.Errorf("protocol: invalid tool name %q", tool.Name)
+		}
+		if seen[name] {
+			return fmt.Errorf("protocol: duplicate tool name %q", name)
+		}
+		seen[name] = true
+		if len(tool.InputSchema) > 0 && !json.Valid(tool.InputSchema) {
+			return fmt.Errorf("protocol: tool %q has an invalid input schema", name)
+		}
+	}
+	// Duplicates are tolerated: the host stores one row per (plugin, service).
+	for _, permission := range m.Permissions {
+		name := strings.TrimSpace(permission)
+		if !HostServices[name] {
+			return fmt.Errorf("protocol: unknown host service %q", permission)
 		}
 	}
 	return nil

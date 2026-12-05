@@ -1,0 +1,373 @@
+{{define "adapters.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>适配器</h1>
+    <div class="sub">按适配器进程分组；一个进程可以注册多个渠道</div>
+  </div>
+</div>
+{{template "flash" .}}
+
+<details class="section" data-install data-install-kind="adapter">
+  <summary>安装适配器</summary>
+  <p class="hint">上传适配器包（zip）后，宿主只读取包内的清单和文件元数据，不执行任何代码。先看预览，确认无误再安装。安装只是把包解到宿主的包目录并写一条安装记录，不会自动启动适配器进程。</p>
+  <form method="post" action="/adapters/install/preview" enctype="multipart/form-data" data-install-preview>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <label class="field" style="max-width:520px;"><span>适配器包（zip）</span>
+      <input type="file" name="package" accept=".zip,application/zip" required>
+    </label>
+    <button class="sm" type="submit">读取预览</button>
+    <span class="hint" data-install-status></span>
+  </form>
+  <p class="hint" data-install-error hidden></p>
+
+  <form method="post" action="/adapters/install" data-install-confirm hidden>
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <input type="hidden" name="uploadToken" value="" data-install-token>
+    <div class="install-preview" data-install-body></div>
+    <p class="hint">预览只反映包内清单。平台或架构不匹配的包会在预览阶段被宿主拒绝。</p>
+    <label class="choice">
+      <input type="checkbox" name="confirm" value="1" required data-install-ack>
+      <span class="choice-text">我已核对上面的清单，确认安装这个适配器包。
+        <span class="choice-note">安装后由本机 runner 启动时会在本机执行适配器代码，请只安装来源可信的包。</span>
+      </span>
+    </label>
+    <div class="row" style="margin-top:10px;">
+      <button class="sm primary" type="submit">确认安装</button>
+      <button class="sm ghost" type="button" data-install-reset>取消</button>
+    </div>
+  </form>
+</details>
+
+<div data-status-region>
+<h2 class="section-title">在线进程（{{len .AdapterProcesses}}）</h2>
+<p class="hint" style="margin-top:-6px;">适配器进程通过扩展协议注册后出现在这里。由宿主安装的包可以在这里停止、重启和查看日志；外部启动的适配器标记为“外部进程 / 未托管”。</p>
+{{if .AdapterProcesses}}
+<div class="entity-list">
+  {{range .AdapterProcesses}}
+  <details class="entity-card" data-process-id="{{.ID}}">
+    <summary>
+      <span class="entity-title">
+        <strong>{{.DisplayName}}</strong>
+        <span class="muted mono">{{.ID}}</span>
+      </span>
+      <span class="entity-meta">
+        <span class="badge ok"><span class="dot"></span>在线</span>
+        {{if .Version}}<span class="badge muted mono">v{{.Version}}</span>{{end}}
+        {{if .Managed}}<span class="badge ok">已安装 · 托管</span>{{else}}<span class="badge warn">外部进程 / 未托管</span>{{end}}
+        {{if .InstallConflict}}<span class="badge err">版本不一致</span>{{end}}
+        {{if .Autostart}}<span class="badge muted">开机自启</span>{{end}}
+        <span class="badge">{{len .Channels}} 个渠道</span>
+      </span>
+    </summary>
+    <div class="entity-body">
+      <table>
+        <tr><th class="narrow">项目</th><th>值</th></tr>
+        <tr><td class="narrow">上线于</td><td>{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</td></tr>
+        {{if .Remote}}<tr><td class="narrow">来源</td><td class="mono">{{.Remote}}</td></tr>{{end}}
+        <tr><td class="narrow">进程</td><td>{{if .Managed}}已安装{{if .InstalledVersion}} <span class="mono">{{.InstalledVersion}}</span>{{end}}，由宿主 runner 管理{{if .Autostart}}，开机自启{{end}}{{else}}外部进程 / 未托管：宿主没有这个适配器的安装记录{{end}}{{if .InstallConflict}}<br><span class="badge err">在线版本与安装版本不一致，当前为外部进程</span> <span class="muted">{{.InstallConflict}}</span>{{end}}</td></tr>
+      </table>
+
+      <h3>进程</h3>
+      {{if .Managed}}
+      <p class="hint">这个适配器是宿主安装的包，进程由本机 runner 启动和停止。日志只在页面内只读展示，不提供包下载或目录浏览。</p>
+      <div class="lifecycle-bar">
+        <form method="post" action="/adapters/{{.ID}}/stop" data-confirm="停止后适配器会退出，所有渠道离线，消息收发中断。确认停止？">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="sm danger" type="submit">停止</button>
+        </form>
+        <form method="post" action="/adapters/{{.ID}}/restart" data-confirm="重启会先让适配器退出再重新启动，期间渠道短暂离线。确认重启？">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="sm" type="submit">重启</button>
+        </form>
+        <button class="sm" type="button" data-adapter-log-toggle="{{.ID}}" aria-expanded="false">查看日志</button>
+      </div>
+      <div class="adapter-log-panel" data-adapter-log="{{.ID}}" hidden>
+        <div class="row">
+          <label class="row" style="gap:6px;"><span class="muted">行数</span>
+            <select data-adapter-log-tail>
+              <option value="200" selected>200</option>
+              <option value="500">500</option>
+              <option value="2000">2000</option>
+            </select>
+          </label>
+          <button class="sm" type="button" data-adapter-log-refresh="{{.ID}}">刷新</button>
+          <label class="check"><input type="checkbox" data-adapter-log-follow checked> 自动跟随</label>
+          <span class="hint" data-adapter-log-status></span>
+        </div>
+        <pre class="plugin-log-view" data-adapter-log-view tabindex="0" aria-live="off"></pre>
+      </div>
+      {{else}}
+      <p class="hint">外部进程 / 未托管：这个适配器是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供停止、重启或查看日志。请在启动它的那个终端或服务管理器里管理。</p>
+      {{end}}
+
+      {{if .Services}}
+      <div class="chips" style="margin-top:10px;">
+        {{range .Services}}<a class="chip accent" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}
+      </div>
+      {{end}}
+
+      {{range .Channels}}
+      <div class="channel-block" data-channel-id="{{.ID}}">
+        <div class="channel-head">
+          <strong>{{.Name}}</strong>
+          <span class="muted mono">{{.ID}}</span>
+          <span class="spacer"></span>
+          <span class="badge {{if eq .State "online"}}ok{{else if eq .State ""}}muted{{else}}warn{{end}}"><span class="dot"></span>{{.StateLabel}}</span>
+        </div>
+        <div class="kv"><span>机器人账号</span><strong>{{if .Account}}{{.Account}}{{else}}—{{end}}</strong></div>
+        {{if .AccountID}}<div class="kv"><span>账号 ID</span><span class="mono">{{.AccountID}}</span></div>{{end}}
+        {{if .Reason}}<div class="kv"><span>说明</span><span>{{.Reason}}</span></div>{{end}}
+        {{if not .Since.IsZero}}<div class="kv"><span>状态自</span><span class="mono">{{timefmt .Since}}</span></div>{{end}}
+        {{if .LoginModes}}
+        <div class="kv"><span>登录方式</span><span class="chips">{{range .LoginModes}}<span class="chip">{{if eq . "qr"}}扫码{{else if eq . "password"}}账号密码{{else}}{{.}}{{end}}</span>{{end}}</span></div>
+        {{end}}
+
+        <form method="post" action="/channels/{{.ID}}/owner" class="inline-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label class="field" style="margin:0;flex:1 1 260px;"><span>渠道主人（平台账号 ID）</span>
+            <input type="text" name="owner" value="{{.Owner}}" placeholder="留空表示未设置" maxlength="128">
+          </label>
+          <button class="sm" type="submit">保存主人</button>
+        </form>
+        <form method="post" action="/channels/{{.ID}}/mode" class="inline-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label class="field" style="margin:0;flex:1 1 260px;"><span>触发模式（当前：{{.ModeLabel}}）</span>
+            <select name="mode">
+              <option value="" {{if eq .Mode ""}}selected{{end}}>默认（群聊需要唤醒，私聊仅主人）</option>
+              <option value="owner" {{if eq .Mode "owner"}}selected{{end}}>仅主人</option>
+              <option value="addressed" {{if eq .Mode "addressed"}}selected{{end}}>需要唤醒</option>
+              <option value="ambient" {{if eq .Mode "ambient"}}selected{{end}}>全部消息</option>
+            </select>
+          </label>
+          <button class="sm" type="submit">保存模式</button>
+        </form>
+        <div class="hint">宿主最多 5 秒内应用新设置。</div>
+
+        {{if .LoginModes}}
+        {{$flow := index $.LoginFlows .ID}}
+        <div class="login-panel" data-login data-channel="{{.ID}}" data-state="{{if $flow}}{{$flow.Status}}{{end}}">
+          <div class="row">
+            <strong>登录</strong>
+            <span class="muted">登录由适配器完成，宿主只转发入口和状态，不保存凭据和平台会话。</span>
+          </div>
+          <div class="row" style="margin-top:8px;">
+            {{range .LoginModes}}
+            {{if eq . "qr"}}
+            <button class="sm" type="button" data-login-toggle="qr">扫码登录</button>
+            {{else if eq . "password"}}
+            <button class="sm" type="button" data-login-toggle="password">账号密码登录</button>
+            {{end}}
+            {{end}}
+          </div>
+
+          <div class="login-qr" data-login-panel="qr" hidden>
+            <div class="row" style="align-items:flex-start;gap:14px;margin-top:10px;">
+              {{/* The template URL filter rewrites data: URLs in src, so the QR
+                   data URL travels in a plain data-qr attribute and login.js
+                   assigns img.src. */}}
+              <img class="login-qr-image" data-login-qr alt="登录二维码"
+                   data-qr="{{if $flow}}{{$flow.QRDataURL}}{{end}}">
+              <div>
+                <div data-login-status>{{if $flow}}{{$flow.Label}}{{else}}未开始{{end}}</div>
+                <div class="muted" data-login-reason>{{if $flow}}{{$flow.Reason}}{{end}}</div>
+                <div class="muted" data-login-countdown data-expires="{{if $flow}}{{if not $flow.ExpiresAt.IsZero}}{{$flow.ExpiresAt.UnixMilli}}{{end}}{{end}}"></div>
+                <div class="muted mono">{{if $flow}}{{if not $flow.ExpiresAt.IsZero}}有效期至 {{timefmt $flow.ExpiresAt}}{{end}}{{end}}</div>
+                <div class="hint">二维码由适配器生成，经宿主会话转发；不落盘、不进审计。</div>
+                <div class="row" style="margin-top:8px;">
+                  <form method="post" action="/channels/{{.ID}}/login/start">
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <input type="hidden" name="refresh" value="1">
+                    <button class="sm" type="submit">刷新二维码</button>
+                  </form>
+                  <form method="post" action="/channels/{{.ID}}/login/start">
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <button class="sm" type="submit">重新获取</button>
+                  </form>
+                  <form method="post" action="/channels/{{.ID}}/login/cancel">
+                    <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                    <button class="sm" type="submit">取消</button>
+                  </form>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <form class="login-password" data-login-panel="password" method="post"
+                action="/channels/{{.ID}}/login/submit" autocomplete="off" hidden>
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <div class="form-grid">
+              <label class="field"><span>账号</span>
+                <input type="text" name="username" maxlength="128" autocomplete="off">
+              </label>
+              <label class="field"><span>密码</span>
+                <input type="password" name="password" maxlength="512" autocomplete="new-password">
+              </label>
+            </div>
+            <div class="row">
+              <button class="sm" type="submit">登录</button>
+              <span class="hint" data-login-password-status>{{if $flow}}{{$flow.Label}}{{end}}</span>
+            </div>
+            <div class="hint">凭据只转发给适配器，不写日志、不入库。</div>
+          </form>
+        </div>
+        {{else}}
+        <div class="hint" data-login-absent>该适配器未上报登录方式</div>
+        {{end}}
+
+        {{if .Services}}
+        <div class="chips" style="margin-top:8px;">
+          {{range .Services}}<a class="chip accent" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}
+        </div>
+        {{end}}
+      </div>
+      {{else}}
+      <p class="muted" style="margin-top:12px;">该适配器尚未上报渠道。</p>
+      {{end}}
+
+      {{if .Managed}}
+      <details class="section danger">
+        <summary>卸载适配器</summary>
+        <p class="hint">卸载会删除这个适配器在宿主里的安装记录和配置。消息、会话、联系人和审计历史属于全局数据，不会被动。适配器的私有数据目录按下面选的方式处置。</p>
+        <form method="post" action="/adapters/{{.ID}}/uninstall" data-uninstall-form="{{.ID}}" data-adapter-name="{{.DisplayName}}">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <fieldset style="border:0;padding:0;margin:0;">
+            <legend class="hint" style="margin-bottom:8px;">适配器数据目录</legend>
+            <div class="choice-list">
+              <label class="choice">
+                <input type="radio" name="data" value="keep" checked>
+                <span class="choice-text">保留
+                  <span class="choice-note">数据目录原样留在原处，以后重新安装同一个适配器可以继续用。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="archive">
+                <span class="choice-text">归档
+                  <span class="choice-note">数据目录移出适配器目录，改名后留在宿主的归档区，方便以后排查或恢复。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="delete">
+                <span class="choice-text">清除
+                  <span class="choice-note">数据目录连同里面的全部内容一起删除，无法恢复。</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="uninstall-confirm" data-uninstall-confirm hidden>
+            <label class="field" style="margin-top:12px;">
+              <span>已选择清除：请输入适配器 ID <code>{{.ID}}</code> 确认</span>
+              <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
+                     data-uninstall-input placeholder="{{.ID}}">
+            </label>
+          </div>
+          <p class="hint" style="margin-top:12px;">适配器在线时会先请求它退出；适配器没有在超时时间内退出，卸载会中止，数据不会被删除。请先确认适配器进程能正常退出。</p>
+          <button class="sm danger" type="submit" data-uninstall-submit>卸载适配器</button>
+          <p class="hint">结果会显示在页面顶部；失败时安装记录和数据保持原样。</p>
+        </form>
+      </details>
+      {{end}}
+    </div>
+  </details>
+  {{end}}
+</div>
+{{else}}
+<div class="card">
+  <div class="empty">
+    <strong>没有适配器在线</strong>
+    启动适配器进程后，它会通过扩展协议注册到这里。
+  </div>
+</div>
+{{end}}
+
+<h2 class="section-title">已安装（离线记录）</h2>
+<p class="hint" style="margin-top:-6px;">宿主已经安装、但当前没有在线进程的适配器包。启动由本机 runner 完成；runner 不可用时只能手动启动适配器进程。</p>
+{{if .AdapterInstalls}}
+<div class="entity-list">
+  {{range .AdapterInstalls}}{{$adapter := .ID}}
+  <details class="entity-card" data-process-id="{{.ID}}">
+    <summary>
+      <span class="entity-title">
+        <strong>{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}</strong>
+        <span class="muted mono">{{.ID}}</span>
+      </span>
+      <span class="entity-meta">
+        <span class="badge muted">未运行</span>
+        <span class="badge ok">已安装</span>
+        <span class="badge muted mono">{{.Version}}</span>
+        {{if .Autostart}}<span class="badge muted">开机自启</span>{{end}}
+      </span>
+    </summary>
+    <div class="entity-body">
+      <table>
+        <tr><th class="narrow">项目</th><th>值</th></tr>
+        <tr><td class="narrow">安装版本</td><td class="mono">{{.Version}}</td></tr>
+        <tr><td class="narrow">平台</td><td class="mono">{{if .Platform.OS}}{{.Platform.OS}} / {{.Platform.Arch}}{{else}}—{{end}}</td></tr>
+        <tr><td class="narrow">开机自启</td><td>{{if .Autostart}}是{{else}}否{{end}}</td></tr>
+        <tr><td class="narrow">安装时间</td><td class="mono">{{if not .InstalledAt.IsZero}}{{timefmt .InstalledAt}}{{else}}—{{end}}</td></tr>
+      </table>
+      <div class="lifecycle-bar">
+        <form method="post" action="/adapters/{{$adapter}}/start">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="sm" type="submit" {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动适配器进程"{{end}}>启动</button>
+        </form>
+        {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个适配器，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
+      </div>
+      <p class="hint">离线适配器不显示渠道和登录入口；进程上线后按适配器 ID 合并显示在“在线进程”里。</p>
+      <details class="section danger">
+        <summary>卸载适配器</summary>
+        <p class="hint">卸载会删除这个适配器在宿主里的安装记录和配置。消息、会话、联系人和审计历史属于全局数据，不会被动。适配器的私有数据目录按下面选的方式处置。</p>
+        <form method="post" action="/adapters/{{$adapter}}/uninstall" data-uninstall-form="{{$adapter}}" data-adapter-name="{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <fieldset style="border:0;padding:0;margin:0;">
+            <legend class="hint" style="margin-bottom:8px;">适配器数据目录</legend>
+            <div class="choice-list">
+              <label class="choice">
+                <input type="radio" name="data" value="keep" checked>
+                <span class="choice-text">保留
+                  <span class="choice-note">数据目录原样留在原处，以后重新安装同一个适配器可以继续用。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="archive">
+                <span class="choice-text">归档
+                  <span class="choice-note">数据目录移出适配器目录，改名后留在宿主的归档区，方便以后排查或恢复。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="delete">
+                <span class="choice-text">清除
+                  <span class="choice-note">数据目录连同里面的全部内容一起删除，无法恢复。</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="uninstall-confirm" data-uninstall-confirm hidden>
+            <label class="field" style="margin-top:12px;">
+              <span>已选择清除：请输入适配器 ID <code>{{$adapter}}</code> 确认</span>
+              <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
+                     data-uninstall-input placeholder="{{$adapter}}">
+            </label>
+          </div>
+          <p class="hint" style="margin-top:12px;">适配器离线时不会等待它退出，直接处理安装记录和数据目录。</p>
+          <button class="sm danger" type="submit" data-uninstall-submit>卸载适配器</button>
+          <p class="hint">结果会显示在页面顶部；失败时安装记录和数据保持原样。</p>
+        </form>
+      </details>
+    </div>
+  </details>
+  {{end}}
+</div>
+{{else}}
+<div class="card">
+  <div class="empty">
+    <strong>没有离线安装记录</strong>
+    {{if .AdapterRunnerAvailable}}宿主安装的适配器包在进程停止后会出现在这里。{{else}}宿主还没有安装过适配器包；在线的外部适配器不受影响。{{end}}
+  </div>
+</div>
+{{end}}
+</div>
+<script src="/assets/install.js?v={{.Version}}" defer></script>
+<script src="/assets/adapters.js?v={{.Version}}" defer></script>
+<script src="/assets/login.js?v={{.Version}}" defer></script>
+<script src="/assets/status-poll.js?v={{.Version}}" defer></script>
+{{template "foot" .}}{{end}}

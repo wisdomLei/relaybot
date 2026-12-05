@@ -1,0 +1,50 @@
+{{define "audit.html"}}{{template "head" .}}
+<div class="page-head">
+  <div>
+    <h1>审计</h1>
+    <div class="sub">授权、设置、访问列表和登录操作留痕；不记录消息正文、token 和凭据</div>
+  </div>
+  <div class="page-head-actions"><span class="muted">最近 200 条 · 只读</span></div>
+</div>
+{{template "flash" .}}
+
+<div class="card">
+  <form method="get" action="/audit">
+    <div class="filters">
+      <label class="field"><span>actor</span><input type="search" name="actor" value="{{.AuditActor}}" placeholder="操作者"></label>
+      <label class="field"><span>action</span><input type="search" name="action" value="{{.AuditAction}}" placeholder="例如 channel.mode.update"></label>
+      <label class="field"><span>关键字</span><input type="search" name="q" value="{{.AuditQuery}}" placeholder="subject 或 detail"></label>
+      <div class="row">
+        <button class="primary" type="submit">查询</button>
+        <a class="btn ghost" href="/audit">重置</a>
+      </div>
+    </div>
+  </form>
+</div>
+
+<div class="card flush">
+  <div class="table-wrap" style="border:0;border-radius:0;">
+    <table>
+      <thead><tr><th>时间</th><th>actor</th><th>action</th><th>subject</th><th>detail</th></tr></thead>
+      <tbody>
+      {{range .AuditEvents}}
+      <tr>
+        <td class="muted mono" style="white-space:nowrap;">{{timefmt .Created}}</td>
+        <td>{{.Actor}}</td>
+        <td class="mono">{{.Action}}</td>
+        <td class="mono">{{.Subject}}</td>
+        <td class="muted"><div class="clamp">{{if .Detail}}{{.Detail}}{{else}}—{{end}}</div></td>
+      </tr>
+      {{else}}
+      <tr><td colspan="5">
+        <div class="empty">
+          <strong>没有审计记录</strong>
+          {{if or .AuditActor .AuditAction .AuditQuery}}放宽筛选条件后重试。{{else}}设置变更和登录操作会记录在这里。{{end}}
+        </div>
+      </td></tr>
+      {{end}}
+      </tbody>
+    </table>
+  </div>
+</div>
+{{template "foot" .}}{{end}}

@@ -28,6 +28,7 @@ const (
 // 包一层，既补充上下文又保留可判断的类别。
 var (
 	ErrUnsupported    = errors.New("channel capability is unsupported")
+	ErrInvalid        = errors.New("channel request is invalid")
 	ErrPermission     = errors.New("channel permission denied")
 	ErrNotFound       = errors.New("channel resource not found")
 	ErrExpired        = errors.New("channel resource expired")
@@ -35,7 +36,7 @@ var (
 	ErrUnavailable    = errors.New("channel unavailable")
 	ErrOutcomeUnknown = errors.New("channel send outcome unknown")
 	// ErrNoQuote means a caller expected quoted content and the message has
-	// none. Plugins use it as a neutral "nothing to download" signal.
+	// none. Callers use it as a neutral "nothing to download" signal.
 	ErrNoQuote = errors.New("message has no quoted content")
 )
 
@@ -80,7 +81,7 @@ type MessageRef struct {
 	ChannelID ChannelID
 	ID        string
 	// RestoreData is adapter-owned data needed to operate on this message
-	// later. It is never surfaced to plugins or AI context.
+	// later. It is never surfaced to callers or AI context.
 	RestoreData json.RawMessage
 }
 
@@ -118,6 +119,10 @@ type Media struct {
 	Width     int
 	Height    int
 	Thumbnail *Media
+	// Data is inline media bytes. The host fills it only for quoted messages
+	// whose media total stays under the inline threshold; ordinary message
+	// media and outbound requests only use URL or blob IDs.
+	Data []byte
 }
 
 // ThumbnailURL returns a public thumbnail address when one is available.
@@ -158,7 +163,20 @@ type Event struct {
 	Sender       Actor
 	Message      *Message
 	Account      *AccountStatus
-	Raw          json.RawMessage
+	// Recall is set only for message.recalled. It identifies the withdrawn
+	// platform message; Sender is the original author and Operator the account
+	// that performed the recall.
+	Recall *RecallNotice
+	Raw    json.RawMessage
+}
+
+// RecallNotice is an adapter-reported platform recall. IDs are native platform
+// IDs; the host maps them to its own message row before notifying plugins.
+type RecallNotice struct {
+	Message  MessageRef
+	Sender   Actor
+	Operator Actor
+	Reason   string
 }
 
 // MessageKind is the adapter-decided role of a message. The host never parses
@@ -172,10 +190,13 @@ const (
 )
 
 // Quote is the adapter-provided preview of the message being replied to.
+// Segments is the structured form; Text is kept as a readable fallback while
+// adapters migrate to segments.
 type Quote struct {
-	Ref    MessageRef
-	Sender Actor
-	Text   string
+	Ref      MessageRef
+	Sender   Actor
+	Segments []Segment
+	Text     string
 }
 
 type Message struct {
@@ -191,7 +212,7 @@ type Message struct {
 }
 
 // PlainText joins every text segment. Rich replies persist this as the message
-// body; adapters and plugins should use Segments when they need structure.
+// body; adapters should use Segments when they need structure.
 func (m Message) PlainText() string {
 	var parts []string
 	for _, segment := range m.Segments {
@@ -265,7 +286,7 @@ type Receipt struct {
 	SentAt   time.Time
 	Outcome  Outcome
 	// RestoreData is opaque adapter-owned data for later message operations. It
-	// is not exposed to plugins or included in AI context.
+	// is not exposed to callers or included in AI context.
 	RestoreData json.RawMessage
 }
 
@@ -364,7 +385,7 @@ type ManageCapabilities struct {
 }
 
 // ManageAction is one group moderation operation. The values are stable wire
-// names; adapters and plugins must not depend on Go identifiers.
+// names; adapters must not depend on Go identifiers.
 type ManageAction string
 
 const (

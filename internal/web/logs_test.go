@@ -61,7 +61,7 @@ func TestReadLogTailParsesJSONAndKeepsNewest(t *testing.T) {
 func TestReadLogTailHandlesRawLinesAndFields(t *testing.T) {
 	dir := t.TempDir()
 	path := writeLogFile(t, dir, []string{
-		`{"time":"2026-11-22T10:00:00Z","level":"warn","msg":"plugin failed","plugin_id":"archive","error":"boom"}`,
+		`{"time":"2026-11-22T10:00:00Z","level":"warn","msg":"adapter failed","channel_id":"wechat:default","error":"boom"}`,
 		`this is not json`,
 	})
 	entries, _, err := readLogTail(path, 10)
@@ -71,7 +71,7 @@ func TestReadLogTailHandlesRawLinesAndFields(t *testing.T) {
 	if len(entries) != 2 {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if entries[0].Level != "WARN" || entries[0].Fields["plugin_id"] != "archive" || entries[0].Fields["error"] != "boom" {
+	if entries[0].Level != "WARN" || entries[0].Fields["channel_id"] != "wechat:default" || entries[0].Fields["error"] != "boom" {
 		t.Fatalf("fields = %+v", entries[0])
 	}
 	if entries[1].Level != "raw" || entries[1].Message != "this is not json" {

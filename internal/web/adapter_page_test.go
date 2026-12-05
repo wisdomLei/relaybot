@@ -1,16 +1,48 @@
 package web
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"relaybot/channel"
 	"relaybot/internal/channelstatus"
+	"relaybot/internal/config"
+	"relaybot/internal/security"
+	"relaybot/internal/store"
 )
 
+const testSessionToken = "relaybot-test-session-token"
+
+func newTestServer(t *testing.T) *Server {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "relaybot.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.CreateAdminSession(context.Background(), store.AdminSession{
+		TokenHash: security.HashToken(testSessionToken), CSRF: "csrf", Actor: "admin",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	server, err := New(config.Config{DataDir: dir, SetupTokenPath: filepath.Join(dir, "setup-token.txt")}, st, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server
+}
+
 func TestMountedAdapterPageIsAuthenticated(t *testing.T) {
-	server := newConsoleTestServer(t, &fakeAdmin{})
+	server := newTestServer(t)
 	server.MountAdapterPage("/adapters/test", "测试", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("adapter page " + r.URL.Path))
 	}))
@@ -35,7 +67,7 @@ func TestMountedAdapterPageIsAuthenticated(t *testing.T) {
 }
 
 func TestChannelViewsReportAccountState(t *testing.T) {
-	server := newConsoleTestServer(t, &fakeAdmin{})
+	server := newTestServer(t)
 	registry := channelstatus.New()
 	registry.Set("wechat:default", channel.AccountStatus{
 		Account: channel.Account{ID: "wxid_bot", Name: "机器人", Online: true},

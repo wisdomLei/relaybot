@@ -22,7 +22,7 @@ const (
 )
 
 // logLine is one rendered runtime log entry. Unknown JSON attributes are kept
-// in Fields so plugin output stays diagnosable without widening the struct.
+// in Fields so extra output stays diagnosable without widening the struct.
 type logLine struct {
 	Time      string            `json:"time"`
 	Level     string            `json:"level"`
@@ -37,6 +37,13 @@ type logTailPayload struct {
 	Lines      []logLine `json:"lines"`
 	NextBefore int64     `json:"next_before"`
 	HasMore    bool      `json:"has_more"`
+}
+
+// handleLogsPage renders the full-page log viewer. The lines themselves are
+// loaded by GET /api/logs/tail, the same endpoint the bottom drawer uses.
+func (s *Server) handleLogsPage(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
+	data := s.baseData(r, session, "日志")
+	s.render(w, "logs.html", data)
 }
 
 func (s *Server) handleLogsTail(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
@@ -67,7 +74,7 @@ func (s *Server) handleLogsTail(w http.ResponseWriter, r *http.Request, session 
 
 // readLogTail returns at most maxLines of the newest entries. It reads the last
 // 512 KiB at a time, drops a partially-read first line, and caps each line so a
-// single huge plugin stderr write cannot fill the browser.
+// single huge stderr write cannot fill the browser.
 func readLogTail(path string, maxLines int) ([]logLine, bool, error) {
 	entries, _, _, err := readLogPage(path, 0, maxLines)
 	if err != nil {

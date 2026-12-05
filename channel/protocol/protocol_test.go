@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,24 @@ func TestManifestValidate(t *testing.T) {
 				Constraints: &Constraints{Formats: []string{"x"}},
 			}
 		}},
+		{"duplicate service", func(m *Manifest) {
+			m.Services = []ServiceDescriptor{
+				{ID: "diag", URL: "https://example.com/a"},
+				{ID: "diag", URL: "https://example.com/b"},
+			}
+		}},
+		{"remote plain http service", func(m *Manifest) {
+			m.Services = []ServiceDescriptor{{ID: "diag", URL: "http://example.com/"}}
+		}},
+		{"service url with credentials", func(m *Manifest) {
+			m.Services = []ServiceDescriptor{{ID: "diag", URL: "https://user:pass@example.com/"}}
+		}},
+		{"unknown login method", func(m *Manifest) {
+			m.Channels = []ChannelDescriptor{{
+				ID:    "wechat:default",
+				Login: &LoginDescription{Methods: []string{"sms"}},
+			}}
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,6 +104,74 @@ func TestManifestValidate(t *testing.T) {
 				t.Fatalf("expected %s to be rejected", tc.name)
 			}
 		})
+	}
+}
+
+func TestManifestAcceptsServicesAndLoginMethods(t *testing.T) {
+	manifest := Manifest{
+		Protocol: Version,
+		Kind:     KindAdapter,
+		ID:       "wechat",
+		Version:  "1.0.0",
+		Channels: []ChannelDescriptor{{
+			ID:    "wechat:default",
+			Login: &LoginDescription{Methods: []string{"qr", "password"}},
+		}},
+		Capabilities: fullCapabilities(),
+		Services: []ServiceDescriptor{
+			{ID: "diag", Title: "诊断", URL: "http://127.0.0.1:7801/"},
+			{ID: "remote", URL: "https://example.com/panel"},
+			{ID: "local", URL: "http://localhost:7802/"},
+		},
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatalf("valid services rejected: %v", err)
+	}
+}
+
+func TestPluginManifestPermissions(t *testing.T) {
+	manifest := Manifest{
+		Protocol: Version, Kind: KindPlugin, ID: "reader", Version: "1.0.0",
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatalf("a plugin without permissions must be accepted: %v", err)
+	}
+	manifest.Permissions = []string{"history.query", "message.send"}
+	if err := manifest.Validate(); err != nil {
+		t.Fatalf("known host services rejected: %v", err)
+	}
+	// The host has no way to ask for something it does not implement, so an
+	// unknown name is a manifest error rather than a permanently denied call.
+	manifest.Permissions = []string{"history.query", "history.everything"}
+	err := manifest.Validate()
+	if err == nil {
+		t.Fatal("an unknown host service must be rejected")
+	}
+	if !strings.Contains(err.Error(), "history.everything") {
+		t.Fatalf("error = %v, want the unknown name", err)
+	}
+	// An adapter manifest is unaffected.
+	adapter := Manifest{
+		Protocol: Version, Kind: KindAdapter, ID: "wechat", Version: "1.0.0",
+		Channels: []ChannelDescriptor{{ID: "wechat:default"}}, Capabilities: fullCapabilities(),
+	}
+	adapter.Permissions = []string{"nonsense"}
+	if err := adapter.Validate(); err != nil {
+		t.Fatalf("adapter permissions must be ignored: %v", err)
+	}
+	if len(HostServices) != 10 {
+		t.Fatalf("host services = %d, want the 10 v1 services", len(HostServices))
+	}
+}
+
+func TestManifestAccessModeDefaultsToBlacklist(t *testing.T) {
+	manifest := Manifest{Access: &AccessContribution{Mode: AccessWhitelist}}
+	if got := manifest.AccessMode(); got != AccessWhitelist {
+		t.Fatalf("access mode = %q", got)
+	}
+	manifest.Access = nil
+	if got := manifest.AccessMode(); got != AccessBlacklist {
+		t.Fatalf("default access mode = %q", got)
 	}
 }
 
@@ -256,6 +343,48 @@ func TestAccountStatusRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRecallEventRoundTrip(t *testing.T) {
+	original := channel.Event{
+		ID:         "evt_recall",
+		ChannelID:  "qq:default",
+		Type:       channel.EventMessageRecalled,
+		OccurredAt: time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC),
+		Conversation: channel.Conversation{
+			ChannelID: "qq:default", ID: "group:789", ChatType: channel.ChatGroup,
+		},
+		Sender: channel.Actor{ChannelID: "qq:default", ID: "10001", Name: "管理员"},
+		Recall: &channel.RecallNotice{
+			Message:  channel.MessageRef{ChannelID: "qq:default", ID: "123456"},
+			Sender:   channel.Actor{ChannelID: "qq:default", ID: "10002", Name: "成员"},
+			Operator: channel.Actor{ChannelID: "qq:default", ID: "10001", Name: "管理员"},
+			Reason:   "管理员撤回",
+		},
+	}
+	got, err := EventFromWire(EventToWire(original))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Recall == nil || got.Recall.Message.ID != "123456" ||
+		got.Recall.Sender.ID != "10002" || got.Recall.Operator.ID != "10001" ||
+		got.Recall.Reason != "管理员撤回" {
+		t.Fatalf("recall payload lost: %+v", got.Recall)
+	}
+}
+
+func TestPluginMaySubscribeToRecallEvent(t *testing.T) {
+	manifest := Manifest{
+		Protocol: Version, Kind: KindPlugin, ID: "reader", Version: "1.0.0",
+		Events: []string{"message.created", "message.recalled"},
+	}
+	if err := manifest.Validate(); err != nil {
+		t.Fatalf("recall subscription rejected: %v", err)
+	}
+	manifest.Events = []string{"account.status"}
+	if err := manifest.Validate(); err == nil {
+		t.Fatal("host-internal account.status was accepted for a plugin")
+	}
+}
+
 func TestOutboundRoundTrip(t *testing.T) {
 	original := channel.Outbound{
 		Target: channel.Conversation{
@@ -352,6 +481,7 @@ func TestErrorCodes(t *testing.T) {
 		want Code
 	}{
 		{channel.ErrUnsupported, CodeUnsupported},
+		{channel.ErrInvalid, CodeInvalid},
 		{errors.Join(errors.New("ctx"), channel.ErrPermission), CodePermission},
 		{channel.ErrNotFound, CodeNotFound},
 		{channel.ErrExpired, CodeExpired},
@@ -408,6 +538,127 @@ func TestResultFrame(t *testing.T) {
 	}
 	if !errors.Is(failed.ResultError(), channel.ErrUnavailable) {
 		t.Fatalf("ResultError = %v", failed.ResultError())
+	}
+}
+
+func TestLoginCommandFramesCarryChannelID(t *testing.T) {
+	start, err := NewLoginStartFrame("login_1", "wechat:default", false)
+	if err != nil {
+		t.Fatalf("new login.start: %v", err)
+	}
+	if start.Type != FrameLoginStart || start.ID != "login_1" || start.Version != FrameVersion {
+		t.Fatalf("envelope lost: %+v", start)
+	}
+	var startCommand LoginStartCommand
+	if err := start.DecodePayload(&startCommand); err != nil {
+		t.Fatalf("decode login.start: %v", err)
+	}
+	if startCommand.ChannelID != "wechat:default" || startCommand.Refresh {
+		t.Fatalf("login.start payload = %+v", startCommand)
+	}
+
+	refresh, err := NewLoginStartFrame("login_2", "wechat:default", true)
+	if err != nil {
+		t.Fatalf("new login.start refresh: %v", err)
+	}
+	var refreshCommand LoginStartCommand
+	if err := refresh.DecodePayload(&refreshCommand); err != nil {
+		t.Fatalf("decode login.start refresh: %v", err)
+	}
+	if !refreshCommand.Refresh {
+		t.Fatal("refresh flag was lost")
+	}
+
+	submit, err := NewLoginSubmitFrame("login_3", "wechat:default", "wxid_a", "{{PASSWORD_2hh8u55f}}")
+	if err != nil {
+		t.Fatalf("new login.submit: %v", err)
+	}
+	if submit.Type != FrameLoginSubmit {
+		t.Fatalf("frame type = %q", submit.Type)
+	}
+	var submitCommand LoginSubmitCommand
+	if err := submit.DecodePayload(&submitCommand); err != nil {
+		t.Fatalf("decode login.submit: %v", err)
+	}
+	if submitCommand.ChannelID != "wechat:default" || submitCommand.Username != "wxid_a" ||
+		submitCommand.Password != "{{PASSWORD_2hh8u55f}}" {
+		t.Fatalf("login.submit payload = %+v", submitCommand)
+	}
+	// The String method is what an accidental %v in a log line prints.
+	if strings.Contains(submitCommand.String(), "{{PASSWORD_2hh8u55f}}") {
+		t.Fatalf("login.submit String() leaked the password: %s", submitCommand.String())
+	}
+
+	cancel, err := NewLoginCancelFrame("login_4", "wechat:default")
+	if err != nil {
+		t.Fatalf("new login.cancel: %v", err)
+	}
+	if cancel.Type != FrameLoginCancel {
+		t.Fatalf("frame type = %q", cancel.Type)
+	}
+	var cancelCommand LoginCancelCommand
+	if err := cancel.DecodePayload(&cancelCommand); err != nil {
+		t.Fatalf("decode login.cancel: %v", err)
+	}
+	if cancelCommand.ChannelID != "wechat:default" {
+		t.Fatalf("login.cancel payload = %+v", cancelCommand)
+	}
+}
+
+func TestLoginAnswerFrames(t *testing.T) {
+	expires := time.Date(2026, 12, 4, 12, 5, 0, 0, time.UTC)
+	qrFrame, err := NewLoginQRResultFrame("login_1", LoginQR{
+		ChannelID: "wechat:default",
+		DataURL:   "data:image/png;base64,AAAA",
+		ExpiresAt: expires,
+		Status:    LoginWaiting,
+	})
+	if err != nil {
+		t.Fatalf("new login.qr: %v", err)
+	}
+	if qrFrame.Type != FrameLoginQR || !qrFrame.Succeeded() {
+		t.Fatalf("login.qr frame not recognised: %+v", qrFrame)
+	}
+	answer, err := qrFrame.DecodeLoginAnswer()
+	if err != nil {
+		t.Fatalf("decode login.qr: %v", err)
+	}
+	if answer.QR == nil || answer.Status != nil {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if answer.QR.ChannelID != "wechat:default" || answer.QR.DataURL != "data:image/png;base64,AAAA" ||
+		!answer.QR.ExpiresAt.Equal(expires) || answer.QR.Status != LoginWaiting {
+		t.Fatalf("login.qr payload = %+v", answer.QR)
+	}
+
+	statusFrame, err := NewLoginStatusResultFrame("login_2", LoginStatus{
+		ChannelID: "wechat:default", Status: LoginFailed, Reason: "凭据错误",
+	})
+	if err != nil {
+		t.Fatalf("new login.status: %v", err)
+	}
+	if statusFrame.Type != FrameLoginStatus || !statusFrame.Succeeded() {
+		t.Fatalf("login.status frame not recognised: %+v", statusFrame)
+	}
+	answer, err = statusFrame.DecodeLoginAnswer()
+	if err != nil {
+		t.Fatalf("decode login.status: %v", err)
+	}
+	if answer.Status == nil || answer.QR != nil {
+		t.Fatalf("answer = %+v", answer)
+	}
+	if answer.Status.ChannelID != "wechat:default" || answer.Status.Status != LoginFailed ||
+		answer.Status.Reason != "凭据错误" {
+		t.Fatalf("login.status payload = %+v", answer.Status)
+	}
+
+	// A login answer must not be accepted for an unrelated command.
+	send, err := NewSendFrame("cmd_1", "wechat:default", channel.Outbound{})
+	if err != nil {
+		t.Fatalf("new send frame: %v", err)
+	}
+	if _, err := send.DecodeLoginAnswer(); err == nil {
+		t.Fatal("send frame decoded as a login answer")
 	}
 }
 

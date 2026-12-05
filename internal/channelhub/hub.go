@@ -545,18 +545,18 @@ func containsString(values []string, target string) bool {
 func validatePublicURL(value string) error {
 	parsed, err := url.Parse(strings.TrimSpace(value))
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return errors.New("media URL must be public HTTP(S)")
+		return fmt.Errorf("%w: media URL must be public HTTP(S)", channel.ErrUnsupported)
 	}
 	if parsed.User != nil {
-		return errors.New("media URL must not contain credentials")
+		return fmt.Errorf("%w: media URL must not contain credentials", channel.ErrUnsupported)
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if host == "localhost" || host == "localhost.localdomain" {
-		return errors.New("media URL must point to a public host")
+		return fmt.Errorf("%w: media URL must point to a public host", channel.ErrUnsupported)
 	}
 	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsPrivate() ||
 		ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()) {
-		return errors.New("media URL must point to a public address")
+		return fmt.Errorf("%w: media URL must point to a public address", channel.ErrUnsupported)
 	}
 	return nil
 }

@@ -1,26 +1,24 @@
-// Package engine consumes channel events, persists every message, routes it
-// (host command → plugin command → keyword), and sends replies through
-// ChannelHub. It never talks to a platform client directly.
+// Package engine consumes channel events and persists every message. Routing
+// and replies belong to a future extension layer; this engine only owns ingest,
+// media promotion, identity scoping and account state.
 package engine
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"relaybot/channel"
 	"relaybot/internal/channelhub"
 	"relaybot/internal/channelstatus"
 	"relaybot/internal/config"
-	"relaybot/internal/directory"
+	"relaybot/internal/dispatch"
 	"relaybot/internal/domain"
-	"relaybot/internal/hostcmd"
-	"relaybot/internal/perm"
-	"relaybot/internal/pluginabi"
 	"relaybot/internal/process"
 	"relaybot/internal/store"
 )
@@ -29,20 +27,6 @@ import (
 // identity used for mention matching and outbound attribution.
 type AccountProvider interface {
 	Account(ctx context.Context) (channel.Account, error)
-}
-
-// PluginRunner is the supervisor surface used by the message engine.
-type PluginRunner interface {
-	Call(ctx context.Context, pluginID string, request pluginabi.CapabilityRequest) (pluginabi.CapabilityResult, error)
-	CallCommand(ctx context.Context, pluginID string, invocation pluginabi.Invocation) error
-}
-
-// QuoteArmer is implemented by supervisors that can make a plugin's command
-// reply quote the message that triggered it. It is optional so existing test
-// fakes stay valid.
-type QuoteArmer interface {
-	ArmQuote(pluginID, target string, message channel.Message)
-	ClearQuote(pluginID, target string)
 }
 
 // NameEnqueuer is implemented by the background name resolver. Enqueue calls
@@ -60,58 +44,34 @@ type Engine struct {
 	store          *store.Store
 	hub            *channelhub.Hub
 	events         channel.EventSource
-	quoteRefs      map[channel.ChannelID]QuoteReference
 	accounts       map[channel.ChannelID]AccountProvider
-	legacyIDs      map[channel.ChannelID]bool
 	defaultAccount AccountProvider
 	status         *channelstatus.Registry
-	plugins        PluginRunner
+	triggers       *dispatch.Table
+	deliver        func(context.Context, dispatch.Delivery)
+	deliverRecall  func(context.Context, dispatch.RecallDelivery)
+	botCommand     func(context.Context, dispatch.BotCommand)
+	recallMu       sync.Mutex
+	pendingRecalls map[string]pendingRecall
+	routingMu      sync.RWMutex
+	routing        map[string]string
+	routingAt      time.Time
 	names          NameEnqueuer
 	nameResolvers  map[channel.ChannelID]NameEnqueuer
 	blobs          channel.BlobStore
 	logger         *slog.Logger
-
-	perms *perm.Resolver
-	host  *hostcmd.Handler
-
-	// Go: workers 是带缓冲的 channel，这里当“信号量”用：容量 8 表示最多
-	// 8 条消息同时进入路由；发送/接收一个空 struct{} 只是占位，不传数据。
-	workers chan struct{}
-	locks   keyedLocks
 }
 
-func New(cfg config.Config, st *store.Store, supervisor PluginRunner, logger *slog.Logger) *Engine {
+func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	resolver := perm.NewResolver(st)
-	// Go: “带逗号 ok”的类型断言。supervisor 的静态类型只有 PluginRunner，
-	// 但运行时可能是也实现了 PluginToggler 的具体类型；断言失败时 candidate
-	// 是 nil，我们就把可选能力留空，调用方据此降级。
-	var toggler hostcmd.PluginToggler
-	if candidate, ok := supervisor.(hostcmd.PluginToggler); ok {
-		toggler = candidate
-	}
 	return &Engine{
-		cfg: cfg, store: st, plugins: supervisor,
-		logger:        logger.With("component", "engine"),
-		perms:         resolver,
-		host:          hostcmd.New(st, toggler, resolver, logger),
-		workers:       make(chan struct{}, 8),
-		locks:         keyedLocks{locks: make(map[string]*lockRef)},
-		quoteRefs:     make(map[channel.ChannelID]QuoteReference),
-		accounts:      make(map[channel.ChannelID]AccountProvider),
-		legacyIDs:     make(map[channel.ChannelID]bool),
-		nameResolvers: make(map[channel.ChannelID]NameEnqueuer),
-	}
-}
-
-// SetDirectory installs the channel-neutral group-name resolver used by host
-// commands. It is optional; without it name lookup reports itself unavailable
-// and only explicit group IDs work.
-func (e *Engine) SetDirectory(dir directory.Resolver) {
-	if e != nil && e.host != nil {
-		e.host.SetDirectory(dir)
+		cfg: cfg, store: st,
+		logger:         logger.With("component", "engine"),
+		accounts:       make(map[channel.ChannelID]AccountProvider),
+		nameResolvers:  make(map[channel.ChannelID]NameEnqueuer),
+		pendingRecalls: make(map[string]pendingRecall),
 	}
 }
 
@@ -145,37 +105,11 @@ func (e *Engine) SetChannelHub(hub *channelhub.Hub) {
 	e.hub = hub
 }
 
-// SetQuoteReference attaches the adapter that can turn an inbound message into
-// a platform quote reference. It is per channel because restoring a quote is
-// adapter-specific and must never cross a channel boundary.
-func (e *Engine) SetQuoteReference(id channel.ChannelID, reference QuoteReference) {
-	if reference == nil {
-		delete(e.quoteRefs, id)
-		return
-	}
-	e.quoteRefs[id] = reference
-}
-
-func (e *Engine) quoteReferenceFor(id channel.ChannelID) QuoteReference {
-	return e.quoteRefs[id]
-}
-
-// SetRawIdentityChannels marks adapters that already emit globally unique ids
-// (for example an existing WeChat deployment whose rows predate channel
-// namespacing). New adapters are scoped automatically.
-func (e *Engine) SetRawIdentityChannels(ids ...channel.ChannelID) {
-	for _, id := range ids {
-		if id != "" {
-			e.legacyIDs[id] = true
-		}
-	}
-}
-
 // scopedIdentity namespaces host-owned identities so two platforms can both
 // have group "123456" without merging their history, ACL, roles or plugin
-// state. The operation is idempotent.
-func (e *Engine) scopedIdentity(id channel.ChannelID, external string) string {
-	if external == "" || id == "" || e.legacyIDs[id] {
+// state. The operation is idempotent and applies to every channel.
+func scopedIdentity(id channel.ChannelID, external string) string {
+	if external == "" || id == "" {
 		return external
 	}
 	prefix := string(id) + "/"
@@ -200,49 +134,32 @@ func (e *Engine) scopeInbound(in *Inbound) {
 	for _, mention := range in.Mentions {
 		in.WireMentions = append(in.WireMentions, mention.ID)
 	}
-	if in.ChannelID == "" || e.legacyIDs[in.ChannelID] {
+	if in.ChannelID == "" {
 		return
 	}
-	in.RoomID = e.scopedIdentity(in.ChannelID, in.RoomID)
-	in.SenderID = e.scopedIdentity(in.ChannelID, in.SenderID)
-	in.ReceiverID = e.scopedIdentity(in.ChannelID, in.ReceiverID)
+	in.RoomID = scopedIdentity(in.ChannelID, in.RoomID)
+	in.SenderID = scopedIdentity(in.ChannelID, in.SenderID)
+	in.ReceiverID = scopedIdentity(in.ChannelID, in.ReceiverID)
 	for index := range in.Mentions {
-		in.Mentions[index].ID = e.scopedIdentity(in.ChannelID, in.Mentions[index].ID)
+		in.Mentions[index].ChannelID = in.ChannelID
+		in.Mentions[index].ID = scopedIdentity(in.ChannelID, in.Mentions[index].ID)
 	}
-}
-
-// nativeIdentity is the inverse of scopedIdentity for values that must go back
-// to the platform, such as mentions a plugin copied from a scoped sender id.
-func (e *Engine) nativeIdentity(id channel.ChannelID, value string) string {
-	if id == "" || e.legacyIDs[id] {
-		return value
+	if in.ReplyTo != nil {
+		in.ReplyTo.ChannelID = in.ChannelID
+		in.ReplyTo.ID = scopedIdentity(in.ChannelID, in.ReplyTo.ID)
 	}
-	return strings.TrimPrefix(value, string(id)+"/")
-}
-
-func (e *Engine) nativeMentions(id channel.ChannelID, mentions []string) []string {
-	if len(mentions) == 0 {
-		return nil
+	if in.Quote != nil {
+		in.Quote.Ref.ChannelID = in.ChannelID
+		in.Quote.Ref.ID = scopedIdentity(in.ChannelID, in.Quote.Ref.ID)
+		in.Quote.Sender.ChannelID = in.ChannelID
+		in.Quote.Sender.ID = scopedIdentity(in.ChannelID, in.Quote.Sender.ID)
 	}
-	result := make([]string, 0, len(mentions))
-	for _, mention := range mentions {
-		if value := strings.TrimSpace(e.nativeIdentity(id, mention)); value != "" {
-			result = append(result, value)
-		}
-	}
-	return result
 }
 
 // SetEventSource attaches the channel that feeds inbound messages. Run needs
 // one; the engine has no platform fallback of its own.
 func (e *Engine) SetEventSource(source channel.EventSource) {
 	e.events = source
-}
-
-// QuoteReference is an adapter-bound quote operation. It must never cross a
-// channel boundary or be constructed by a plugin.
-type QuoteReference interface {
-	ReplyReference(message channel.Message) *channel.Outbound
 }
 
 // Go: 这是可重连的主循环。ctx.Err() 非 nil 表示整个进程在退出；事件源返回
@@ -307,13 +224,168 @@ func (e *Engine) SubmitEvent(event channel.Event) error {
 		}
 		return nil
 	}
+	if event.Type == channel.EventMessageRecalled {
+		e.recordRecall(event)
+		return nil
+	}
 	incoming, ok := inboundFromEvent(event)
 	if !ok {
 		return nil
 	}
 	e.scopeInbound(&incoming)
-	e.dispatch(context.Background(), incoming)
+	e.resolveTrigger(context.Background(), &incoming)
+	e.dispatch(incoming)
 	return nil
+}
+
+// resolveTrigger computes the dispatch view and records the one plugin a
+// message triggers. Wake mode defaults to addressed for groups and owner-only
+// for private chats; optional settings let an administrator override the mode
+// per conversation or channel and name a channel owner.
+func (e *Engine) resolveTrigger(ctx context.Context, in *Inbound) {
+	conversationID := in.SenderID
+	if in.RoomID != "" {
+		conversationID = in.RoomID
+	}
+	if conversationID == "" {
+		conversationID = in.ReceiverID
+	}
+	in.DispatchBody = in.Body
+	in.DispatchMentions = append([]channel.Actor(nil), in.Mentions...)
+
+	// Groups require an explicit wake; private chats wake only for the channel
+	// owner unless an administrator opts the channel/conversation into ambient.
+	mode := dispatch.ModeOwner
+	if in.ChatType == string(channel.ChatGroup) {
+		mode = dispatch.ModeAddressed
+	}
+	if value, ok := e.setting(ctx, "conversation."+conversationID+".mode"); ok {
+		mode = validMode(value, mode)
+	} else if value, ok := e.setting(ctx, "channel."+string(in.ChannelID)+".mode"); ok {
+		mode = validMode(value, mode)
+	}
+	owner := e.isOwner(ctx, in.ChannelID, in.SenderID)
+
+	var account channel.Account
+	if e.status != nil {
+		account, _ = e.status.Account(in.ChannelID)
+	}
+	result := dispatch.Evaluate(dispatch.Input{
+		Body:     in.Body,
+		Mentions: in.Mentions,
+		Quote:    in.Quote,
+		BotID:    dispatch.ScopeBotID(in.ChannelID, account.ID),
+		Owner:    owner,
+		Mode:     mode,
+	})
+	in.DispatchBody = result.Body
+	in.DispatchMentions = result.Mentions
+	in.WakeReason = string(result.Reason)
+	if !result.Awake {
+		return
+	}
+	// /bot belongs to the host and takes priority over every plugin trigger.
+	if owner {
+		if command, ok := dispatch.BotCommandBody(result.Body); ok {
+			in.BotCommand = command
+			in.IsBotCommand = true
+			in.TriggeredPlugin = ""
+			return
+		}
+	}
+	if e.triggers == nil {
+		return
+	}
+	if plugin, args, ok := e.triggers.Match(result.Body); ok {
+		in.TriggeredPlugin = plugin
+		in.TriggerArgs = args
+		e.logger.Debug("plugin trigger matched", "channel", in.ChannelID,
+			"plugin", plugin, "trigger", triggeredTrigger(*in, e.triggers),
+			"args_len", len(args), "wake", in.WakeReason)
+	}
+}
+
+// routingSettingTTL bounds how stale owner/mode changes may be. The settings
+// table is tiny; reading it as a whole avoids two queries per message.
+const routingSettingTTL = 5 * time.Second
+
+// setting reads one optional routing setting. Missing settings are normal.
+func (e *Engine) setting(ctx context.Context, key string) (string, bool) {
+	if e.store == nil {
+		return "", false
+	}
+	e.routingMu.RLock()
+	if time.Since(e.routingAt) < routingSettingTTL {
+		value, ok := e.routing[key]
+		e.routingMu.RUnlock()
+		return value, ok
+	}
+	e.routingMu.RUnlock()
+
+	queryCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	values, err := e.store.ListSettings(queryCtx)
+	if err != nil {
+		return "", false
+	}
+	for name, value := range values {
+		values[name] = strings.TrimSpace(value)
+	}
+	e.routingMu.Lock()
+	e.routing = values
+	e.routingAt = time.Now()
+	value, ok := values[key]
+	e.routingMu.Unlock()
+	return value, ok
+}
+
+// validMode accepts only the documented mode names. A typo in the settings
+// table must not silently open the channel to every sender.
+func validMode(value string, fallback dispatch.Mode) dispatch.Mode {
+	switch dispatch.Mode(strings.TrimSpace(value)) {
+	case dispatch.ModeAmbient:
+		return dispatch.ModeAmbient
+	case dispatch.ModeAddressed:
+		return dispatch.ModeAddressed
+	case dispatch.ModeOwner:
+		return dispatch.ModeOwner
+	default:
+		return fallback
+	}
+}
+
+// isOwner reports whether sender is the configured owner of this channel. An
+// unconfigured channel has no owner, so /bot is unavailable there.
+func (e *Engine) isOwner(ctx context.Context, id channel.ChannelID, senderID string) bool {
+	owner, ok := e.setting(ctx, "channel."+string(id)+".owner")
+	if !ok || owner == "" {
+		return false
+	}
+	if owner == senderID {
+		return true
+	}
+	// The panel labels this field "平台账号 ID", so accept the native id too;
+	// host-architecture.md documents the fully scoped <channelId>/<nativeId>
+	// form. senderID is always scoped by the time this runs.
+	prefix := string(id) + "/"
+	return strings.HasPrefix(senderID, prefix) && owner == strings.TrimPrefix(senderID, prefix)
+}
+
+// SetPluginDispatcher attaches the plugin runtime's delivery entry point.
+func (e *Engine) SetPluginDispatcher(deliver func(context.Context, dispatch.Delivery)) {
+	e.deliver = deliver
+}
+
+// SetRecallDispatcher attaches the plugin runtime's message.recalled entry
+// point. Recall delivery is notification-only; the runtime fans it out to
+// plugins that subscribed to the event.
+func (e *Engine) SetRecallDispatcher(deliver func(context.Context, dispatch.RecallDelivery)) {
+	e.deliverRecall = deliver
+}
+
+// SetBotCommandHandler attaches the host /bot command executor.
+func (e *Engine) SetBotCommandHandler(handler func(context.Context, dispatch.BotCommand)) {
+	e.botCommand = handler
 }
 
 // SetChannelStatus attaches the shared account-state registry. It is optional;
@@ -323,6 +395,12 @@ func (e *Engine) SetChannelStatus(status *channelstatus.Registry) {
 	e.status = status
 }
 
+// SetTriggerTable attaches the host trigger/observer registry. Without it the
+// engine still ingests every message but records no triggered_plugin.
+func (e *Engine) SetTriggerTable(table *dispatch.Table) {
+	e.triggers = table
+}
+
 // SetBlobStore attaches the host media directory. Before a message is stored,
 // staged blobs referenced by its segments are promoted to permanent entries so
 // an extension's short-lived upload cannot expire while the message remains.
@@ -330,63 +408,130 @@ func (e *Engine) SetBlobStore(blobs channel.BlobStore) {
 	e.blobs = blobs
 }
 
-// sendOutbound refuses a known-unavailable channel before queueing a command.
-// The adapter's send would eventually fail too, but with a generic timeout that
-// the console cannot explain; the reported state gives the user a reason.
-func (e *Engine) sendOutbound(ctx context.Context, incoming Inbound, request channel.Outbound) (channel.Receipt, error) {
-	if reason, unavailable := e.status.Unavailable(incoming.ChannelID); unavailable {
-		return channel.Receipt{}, fmt.Errorf("%w: %s is unavailable: %s",
-			channel.ErrUnavailable, incoming.ChannelID, reason)
-	}
-	return e.hub.Send(ctx, incoming.ChannelID, request)
-}
-
 // Go: 每个事件起一个 goroutine，调用方（SSE 读循环）立即返回。goroutine
 // 里用独立的 context.Background() + WithTimeout，是因为调用方传入的 ctx
 // 属于那条 SSE 连接——重连时它会被取消，不能让它连带取消正在处理的消息。
-// 并发上限由 workers 信号量控制，同一会话的串行由 e.locks 保证。
-func (e *Engine) dispatch(ctx context.Context, incoming Inbound) {
+func (e *Engine) dispatch(incoming Inbound) {
 	conversation := incoming.SenderID
 	if incoming.RoomID != "" {
 		conversation = incoming.RoomID
 	}
 	go func() {
-		// Ingest runs before the worker slot and the conversation lock. A slow
-		// AI turn in this conversation must not delay saving (and showing) a
-		// message that arrived while the model was still answering: the inbound
-		// row would otherwise be persisted only after that turn finished.
 		ingestCtx, ingestCancel := context.WithTimeout(context.Background(), time.Minute)
+		defer ingestCancel()
 		ingested, keep, err := e.ingest(ingestCtx, incoming)
-		ingestCancel()
 		if err != nil {
 			e.logger.Error("message ingest failed", "conversation", conversation, "error", err)
 			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
 			return
 		}
+		if ingested.id > 0 {
+			e.flushPendingRecall(ingested.message, ingested.id)
+		}
 		if !keep {
 			return
 		}
-		// The worker slot is acquired inside the goroutine on purpose. The
-		// stream callback runs on the SSE read loop; waiting for a slot there
-		// would stop reading Core's message stream whenever every worker is
-		// busy with a slow AI turn.
-		select {
-		case e.workers <- struct{}{}:
-		case <-ctx.Done():
+		if incoming.IsBotCommand {
+			if e.botCommand != nil {
+				e.botCommand(ingestCtx, dispatch.BotCommand{
+					ChannelID:      incoming.ChannelID,
+					ConversationID: conversation,
+					ChatType:       channel.ChatType(incoming.ChatType),
+					SenderID:       incoming.SenderID,
+					Command:        incoming.BotCommand,
+				})
+			}
 			return
 		}
-		defer func() { <-e.workers }()
-		// Go: lock 返回一个“解锁函数”，配合 defer 使用；defer 是后进先出，
-		// 所以下面的 cancel 会先于 unlock 执行，顺序上是安全的。
-		unlock := e.locks.lock(conversation)
-		defer unlock()
-		handleCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := e.route(handleCtx, incoming, ingested); err != nil {
-			e.logger.Error("message handling failed", "conversation", conversation, "error", err)
-			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
+		if incoming.WakeReason == "" || e.deliver == nil {
+			return
 		}
+		delivery := e.deliveryView(incoming, ingested)
+		delivery.Quote = e.inlineQuoteMedia(ingestCtx, delivery.Quote)
+		e.deliver(ingestCtx, delivery)
 	}()
+}
+
+// quoteInlineLimit is the total quoted-message media size the host inlines for
+// a plugin. Above it, the plugin only receives blob references.
+const quoteInlineLimit = 4 << 20
+
+// inlineQuoteMedia fills Media.Data for a quoted message whose media total
+// stays under quoteInlineLimit. Missing or expired blobs keep their reference;
+// an oversized quote keeps every reference and carries no partial inline data.
+func (e *Engine) inlineQuoteMedia(ctx context.Context, quote *channel.Quote) *channel.Quote {
+	if quote == nil || e.blobs == nil || len(quote.Segments) == 0 {
+		return quote
+	}
+	segments := make([]channel.Segment, len(quote.Segments))
+	copy(segments, quote.Segments)
+	budget := int64(quoteInlineLimit)
+	for index := range segments {
+		media := segments[index].Media
+		if media == nil || media.Source != channel.MediaSourceBlob || media.BlobID == "" || len(media.Data) > 0 {
+			continue
+		}
+		reader, err := e.blobs.Open(ctx, media.BlobID)
+		if err != nil {
+			continue
+		}
+		data, readErr := io.ReadAll(io.LimitReader(reader, budget+1))
+		_ = reader.Close()
+		if readErr != nil {
+			continue
+		}
+		if int64(len(data)) > budget {
+			return quote
+		}
+		budget -= int64(len(data))
+		owned := *media
+		owned.Data = data
+		owned.Size = int64(len(data))
+		segments[index].Media = &owned
+	}
+	copied := *quote
+	copied.Segments = segments
+	return &copied
+}
+
+// deliveryView converts what ingest learned into the dispatch view handed to
+// plugins. Identities stay channel-scoped; only the adapter wire path strips
+// them.
+func (e *Engine) deliveryView(incoming Inbound, ingested ingestedMessage) dispatch.Delivery {
+	chatType := channel.ChatType(incoming.ChatType)
+	return dispatch.Delivery{
+		ChannelID: incoming.ChannelID,
+		Conversation: channel.Conversation{
+			ChannelID: incoming.ChannelID,
+			ID:        ingested.conversationID,
+			ChatType:  chatType,
+			Name:      incoming.RoomName,
+		},
+		MessageID:       ingested.id,
+		ExternalID:      incoming.ExternalID,
+		Sender:          channel.Actor{ChannelID: incoming.ChannelID, ID: incoming.SenderID, Name: incoming.SenderName},
+		Body:            incoming.DispatchBody,
+		Segments:        incoming.Segments,
+		Mentions:        incoming.DispatchMentions,
+		Quote:           incoming.Quote,
+		Trigger:         triggeredTrigger(incoming, e.triggers),
+		Args:            incoming.TriggerArgs,
+		TriggeredPlugin: incoming.TriggeredPlugin,
+		WakeReason:      incoming.WakeReason,
+		ReceivedAt:      incoming.Timestamp,
+	}
+}
+
+func triggeredTrigger(incoming Inbound, table *dispatch.Table) string {
+	if incoming.TriggeredPlugin == "" || table == nil {
+		return ""
+	}
+	for trigger, owner := range table.Triggers() {
+		if owner == incoming.TriggeredPlugin {
+			return trigger
+		}
+	}
+	return ""
 }
 
 // ingestedMessage carries what ingest learned about one inbound message.
@@ -470,10 +615,13 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		AIText:           incoming.Body,
 		SegmentsJSON:     encodeSegments(incoming.Segments),
 		PassthroughJSON:  encodePassthrough(incoming.Passthrough),
+		MentionsJSON:     encodeMentions(incoming.Mentions),
+		QuoteJSON:        encodeQuote(incoming.Quote),
 		ReplyToID:        replyToID(incoming.ReplyTo),
 		Timestamp:        incoming.Timestamp,
 		Mentioned:        incoming.MentionedFor(account),
 		QuotedBot:        incoming.QuotedBotFor(account),
+		TriggeredPlugin:  incoming.TriggeredPlugin,
 	}
 	if incoming.Quote != nil {
 		message.QuoteSender = incoming.Quote.Sender.ID
@@ -487,7 +635,10 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		return ingestedMessage{}, false, err
 	}
 	if !inserted {
-		return ingestedMessage{}, false, nil
+		// The row already exists (adapter replay). Return it so a queued recall
+		// can still notify plugins; the caller will not ingest or dispatch it
+		// again.
+		return ingestedMessage{account: account, message: message, conversationID: conversationID, id: id}, false, nil
 	}
 	ingested := ingestedMessage{account: account, message: message, conversationID: conversationID, id: id}
 	if names := e.nameResolverFor(incoming.ChannelID); names != nil {
@@ -526,6 +677,58 @@ func encodeSegments(segments []channel.Segment) string {
 	return string(encoded)
 }
 
+// encodeMentions persists the ordered @ relationship. IDs and channel IDs are
+// already scoped by scopeInbound, so history readers can compare them directly.
+func encodeMentions(mentions []channel.Actor) string {
+	if len(mentions) == 0 {
+		return "[]"
+	}
+	encoded, err := json.Marshal(mentions)
+	if err != nil {
+		return "[]"
+	}
+	return string(encoded)
+}
+
+// encodeQuote persists the complete quoted message. Adapter-private restore
+// data and inline media bytes are stripped: the quote is history material, not
+// an operation target, and blob references keep the row small.
+func encodeQuote(quote *channel.Quote) string {
+	if quote == nil {
+		return ""
+	}
+	sanitized := *quote
+	sanitized.Ref.RestoreData = nil
+	sanitized.Segments = sanitizeQuoteSegments(quote.Segments)
+	encoded, err := json.Marshal(sanitized)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+func sanitizeQuoteSegments(segments []channel.Segment) []channel.Segment {
+	if len(segments) == 0 {
+		return nil
+	}
+	result := make([]channel.Segment, len(segments))
+	for index, segment := range segments {
+		result[index] = segment
+		if segment.Media == nil {
+			continue
+		}
+		media := *segment.Media
+		media.Data = nil
+		if media.Thumbnail != nil {
+			thumbnail := *media.Thumbnail
+			thumbnail.Data = nil
+			media.Thumbnail = &thumbnail
+		}
+		result[index].Media = &media
+	}
+	return result
+}
+
 func encodePassthrough(passthrough *channel.Passthrough) string {
 	if passthrough == nil || len(passthrough.Data) == 0 {
 		return ""
@@ -540,21 +743,20 @@ func replyToID(reference *channel.MessageRef) string {
 	return reference.ID
 }
 
-// handle ingests and routes one message. dispatch uses the two steps
-// separately so persistence never waits for a slow turn; this combined form
-// stays for callers and tests that handle a single message.
-func (e *Engine) handle(ctx context.Context, incoming Inbound) error {
-	e.scopeInbound(&incoming)
-	ingested, keep, err := e.ingest(ctx, incoming)
-	if err != nil || !keep {
-		return err
-	}
-	return e.route(ctx, incoming, ingested)
-}
-
 func (e *Engine) accountFor(ctx context.Context, id channel.ChannelID) (channel.Account, error) {
 	if provider := e.accounts[id]; provider != nil {
-		return provider.Account(ctx)
+		account, err := provider.Account(ctx)
+		if err == nil && account.ID != "" {
+			return account, nil
+		}
+		if err != nil && !errors.Is(err, channel.ErrUnavailable) {
+			return channel.Account{}, err
+		}
+	}
+	if e.status != nil {
+		if account, ok := e.status.Account(id); ok && account.ID != "" {
+			return account, nil
+		}
 	}
 	if e.defaultAccount != nil {
 		return e.defaultAccount.Account(ctx)
@@ -576,28 +778,4 @@ func (e *Engine) SetChannelAccount(id channel.ChannelID, provider AccountProvide
 // serve one channel. Multi-channel hosts should use SetChannelAccount.
 func (e *Engine) SetAccountProvider(provider AccountProvider) {
 	e.defaultAccount = provider
-}
-
-// lock 返回一个函数而不是 *sync.Mutex，是为了让“用完就删”成为可能：
-// 引用计数归零时条目从 map 中删除，长时间运行也不会为每个会话永久占内存。
-// Go: 返回闭包（defer unlock()）比返回 mutex 更安全，调用方不容易忘记解锁。
-func (k *keyedLocks) lock(key string) func() {
-	k.mu.Lock()
-	ref := k.locks[key]
-	if ref == nil {
-		ref = &lockRef{}
-		k.locks[key] = ref
-	}
-	ref.refs++
-	k.mu.Unlock()
-	ref.mu.Lock()
-	return func() {
-		ref.mu.Unlock()
-		k.mu.Lock()
-		ref.refs--
-		if ref.refs == 0 {
-			delete(k.locks, key)
-		}
-		k.mu.Unlock()
-	}
 }

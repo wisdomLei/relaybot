@@ -1,11 +1,11 @@
 package engine
 
 import (
-	"encoding/json"
 	"strings"
 	"time"
 
 	"relaybot/channel"
+	"relaybot/internal/dispatch"
 )
 
 // Inbound is the engine's platform-independent message envelope. Everything
@@ -26,21 +26,30 @@ type Inbound struct {
 	Passthrough *channel.Passthrough
 	ReplyTo     *channel.MessageRef
 	Quote       *channel.Quote
-	RestoreData json.RawMessage
 	Mentions    []channel.Actor
 
-	Body          string
-	MessageType   string
-	Timestamp     time.Time
-	ChatType      string
-	RoomID        string
-	RoomName      string
-	SenderID      string
-	SenderName    string
-	ReceiverID    string
-	ReceiverName  string
-	MentionedBot  bool
-	QuotedBot     bool
+	// TriggeredPlugin is host-derived dispatch metadata. Adapters never set it.
+	TriggeredPlugin  string
+	TriggerArgs      string
+	DispatchBody     string
+	DispatchMentions []channel.Actor
+	WakeReason       string
+	// BotCommand and IsBotCommand are set only for an owner /bot message.
+	BotCommand   string
+	IsBotCommand bool
+
+	Body         string
+	MessageType  string
+	Timestamp    time.Time
+	ChatType     string
+	RoomID       string
+	RoomName     string
+	SenderID     string
+	SenderName   string
+	ReceiverID   string
+	ReceiverName string
+	MentionedBot bool
+	QuotedBot    bool
 
 	WireRoomID     string
 	WireSenderID   string
@@ -75,14 +84,12 @@ func (m Inbound) wireSenderID() string {
 }
 
 func (m Inbound) MentionedFor(account channel.Account) bool {
-	if m.MentionedBot {
-		return true
-	}
-	if account.ID == "" {
+	botID := dispatch.ScopeBotID(m.ChannelID, account.ID)
+	if botID == "" {
 		return false
 	}
-	for _, mention := range m.mentions() {
-		if mention == account.ID {
+	for _, mention := range m.Mentions {
+		if mention.ID == botID {
 			return true
 		}
 	}
@@ -90,10 +97,8 @@ func (m Inbound) MentionedFor(account channel.Account) bool {
 }
 
 func (m Inbound) QuotedBotFor(account channel.Account) bool {
-	if m.QuotedBot {
-		return true
-	}
-	return account.ID != "" && m.Quote != nil && m.Quote.Sender.ID == account.ID
+	botID := dispatch.ScopeBotID(m.ChannelID, account.ID)
+	return botID != "" && m.Quote != nil && m.Quote.Sender.ID == botID
 }
 
 func inboundFromEvent(event channel.Event) (Inbound, bool) {
@@ -114,7 +119,6 @@ func inboundFromEvent(event channel.Event) (Inbound, bool) {
 		Passthrough:  message.Passthrough,
 		ReplyTo:      message.ReplyTo,
 		Quote:        message.Quote,
-		RestoreData:  message.Ref.RestoreData,
 		Mentions:     append([]channel.Actor(nil), message.Mentions...),
 		Body:         message.PlainText(),
 		Timestamp:    event.OccurredAt,

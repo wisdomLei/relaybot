@@ -12,9 +12,10 @@ import (
 	"html/template"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -22,17 +23,16 @@ import (
 	"relaybot/channel"
 	"relaybot/internal/channelstatus"
 	"relaybot/internal/config"
-	"relaybot/internal/directory"
 	"relaybot/internal/domain"
-	"relaybot/internal/perm"
-	"relaybot/internal/pluginabi"
-	"relaybot/internal/pluginhost"
+	"relaybot/internal/security"
 	"relaybot/internal/store"
-	"relaybot/internal/toolregistry"
 )
 
 //go:embed templates/*.html
 var templateFS embed.FS
+
+//go:embed assets/*.js
+var assetFS embed.FS
 
 const (
 	sessionCookie = "relaybot_session"
@@ -41,11 +41,9 @@ const (
 	maxAttempts   = 6
 )
 
-// adminCaller is the narrow plugin-console surface used by the web panel. It
-// is an interface so console handlers can be tested with a fake plugin.
-type adminCaller interface {
-	CallAdmin(context.Context, string, pluginabi.CapabilityRequest) (pluginabi.CapabilityResult, error)
-}
+// panelVersion is set at release build time with
+// -X relaybot/internal/web.panelVersion=<version>.
+var panelVersion = "0.1.0"
 
 // AdapterPage is an adapter-owned admin page. The panel only authenticates it
 // and links to it; login, QR and logout flows stay inside the adapter.
@@ -56,24 +54,50 @@ type AdapterPage struct {
 }
 
 type Server struct {
-	cfg     config.Config
-	store   *store.Store
-	plugins *pluginhost.Supervisor
-	admin   adminCaller
-	logger  *slog.Logger
-	pages   *template.Template
+	cfg    config.Config
+	store  *store.Store
+	logger *slog.Logger
+	pages  *template.Template
 
-	names        nameRefresher
-	dir          directory.Resolver
 	channels     *channelstatus.Registry
-	tools        *toolregistry.Registry
 	adapterPages []AdapterPage
+	// media serves GET /media/{blobId}. It is nil until SetMediaStore is
+	// called, and the route then answers 404.
+	media MediaStore
+	// extension is the extension protocol handler mounted at /v1. It is nil
+	// until SetExtensionHandler is called.
+	extension http.Handler
+
+	startedAt     time.Time
+	adapterSource func() []AdapterProcessView
+	pluginSource  func() []PluginView
+	// settingsPusher delivers a saved settings document to a live plugin.
+	settingsPusher SettingsPusher
+	// pluginUninstaller stops a plugin and removes its host rows and data
+	// directory. It is nil until the runtime wires it.
+	pluginUninstaller PluginUninstaller
+	// pluginController installs packages and controls managed processes.
+	pluginController PluginController
+	// adapterController installs adapter packages and controls their managed
+	// processes. It is nil when the host runs without a local runner.
+	adapterController AdapterController
+	// shutdown is invoked by POST /internal/shutdown after the request token
+	// is verified. It is nil until the host wires the callback; the endpoint
+	// answers 503 in that case.
+	shutdown func()
+	// pendingUploads holds a previewed package until the administrator confirms
+	// installation. Entries expire and are deleted after one install.
+	uploadMu sync.Mutex
+	uploads  map[string]pendingUpload
+
+	// login forwards panel input to the adapter that owns a channel; loginFlows
+	// is the in-memory login state per channel. Nothing here is persisted.
+	login      LoginCommands
+	loginMu    sync.Mutex
+	loginFlows map[string]*loginFlow
 
 	limitMu sync.Mutex
 	limits  map[string][]time.Time
-
-	assetMu  sync.Mutex
-	assetKey []byte
 }
 
 func templateFuncs() template.FuncMap {
@@ -99,11 +123,6 @@ func templateFuncs() template.FuncMap {
 			}
 			return value
 		},
-		"join":    func(values []string) string { return strings.Join(values, ",") },
-		"tagline": func(values []string) string { return strings.Join(values, " ") },
-		"consolehref": func(pluginID, scope, status, tag string, page int) string {
-			return consoleURL(pluginID, scope, status, tag, page)
-		},
 	}
 }
 
@@ -111,7 +130,7 @@ func parseTemplates() (*template.Template, error) {
 	return template.New("pages").Funcs(templateFuncs()).ParseFS(templateFS, "templates/*.html")
 }
 
-func New(cfg config.Config, st *store.Store, supervisor *pluginhost.Supervisor, logger *slog.Logger) (*Server, error) {
+func New(cfg config.Config, st *store.Store, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -120,30 +139,15 @@ func New(cfg config.Config, st *store.Store, supervisor *pluginhost.Supervisor, 
 		return nil, fmt.Errorf("parse templates: %w", err)
 	}
 	server := &Server{
-		cfg: cfg, store: st, plugins: supervisor,
+		cfg: cfg, store: st,
 		logger: logger.With("component", "web"), pages: pages,
-		limits: make(map[string][]time.Time),
-	}
-	if supervisor != nil {
-		server.admin = supervisor
+		startedAt: time.Now(),
+		limits:    make(map[string][]time.Time),
 	}
 	if err := server.ensureSetupToken(); err != nil {
 		return nil, err
 	}
 	return server, nil
-}
-
-// SetNameResolver injects the optional background name resolver. It is
-// nil-safe: the console works without it, only the refresh button is hidden.
-func (s *Server) SetNameResolver(resolver nameRefresher) {
-	s.names = resolver
-}
-
-// SetDirectory injects the channel-neutral group resolver. It is optional: the
-// permission page still lists cached groups, and only its ID validation falls
-// back to accepting non-empty IDs.
-func (s *Server) SetDirectory(resolver directory.Resolver) {
-	s.dir = resolver
 }
 
 // SetChannelStatus injects the adapter-reported account states. It is optional:
@@ -152,10 +156,24 @@ func (s *Server) SetChannelStatus(registry *channelstatus.Registry) {
 	s.channels = registry
 }
 
-// SetToolRegistry exposes the MCP tool plugins in the status payload. It is
-// optional; hosts without tool plugins pass nil or an empty registry.
-func (s *Server) SetToolRegistry(registry *toolregistry.Registry) {
-	s.tools = registry
+// SetExtensionHandler mounts the extension protocol on the panel listener under
+// /v1. Adapters and plugins then reach the host on the same address as the
+// console, so a deployment only has to expose one port.
+func (s *Server) SetExtensionHandler(handler http.Handler) {
+	if s == nil {
+		return
+	}
+	s.extension = handler
+}
+
+// SetShutdownCallback registers the host callback for POST /internal/shutdown.
+// The endpoint is not wired into the admin session: it authenticates with the
+// RELAYBOT_SHUTDOWN_TOKEN header instead.
+func (s *Server) SetShutdownCallback(callback func()) {
+	if s == nil {
+		return
+	}
+	s.shutdown = callback
 }
 
 func (s *Server) Handler() http.Handler {
@@ -171,49 +189,56 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /login", s.handleLoginSubmit)
 	mux.HandleFunc("POST /logout", s.auth(s.handleLogout))
 	mux.HandleFunc("GET /", s.auth(s.handleDashboard))
-	mux.HandleFunc("GET /plugins", s.auth(s.handlePlugins))
-	mux.HandleFunc("POST /plugins/{id}/enable", s.auth(s.handlePluginEnable))
-	mux.HandleFunc("POST /plugins/{id}/disable", s.auth(s.handlePluginDisable))
-	mux.HandleFunc("POST /plugins/{id}/global", s.auth(s.handlePluginGlobal))
-	mux.HandleFunc("POST /plugins/reorder", s.auth(s.handlePluginReorder))
-	mux.HandleFunc("POST /plugins/{id}/reload", s.auth(s.handlePluginReload))
-	mux.HandleFunc("POST /plugins/upload", s.authUpload(s.handlePluginUploadNew))
-	mux.HandleFunc("POST /plugins/{id}/upload", s.authUpload(s.handlePluginUploadExisting))
-	mux.HandleFunc("POST /plugins/{id}/reset", s.auth(s.handlePluginReset))
-	mux.HandleFunc("POST /plugins/{id}/uninstall", s.auth(s.handlePluginUninstall))
-	mux.HandleFunc("POST /plugins/{id}/settings", s.auth(s.handlePluginSettings))
-	mux.HandleFunc("POST /plugins/{id}/keywords", s.auth(s.handlePluginKeywords))
-	mux.HandleFunc("POST /plugins/{id}/acl", s.auth(s.handlePluginACL))
-	mux.HandleFunc("GET /plugins/{id}/console", s.auth(s.handlePluginConsole))
-	mux.HandleFunc("GET /plugins/{id}/console/ui", s.auth(s.handlePluginConsoleUI))
-	mux.HandleFunc("POST /plugins/{id}/console/rpc", s.authJSON(s.handlePluginConsoleRPC))
-	mux.HandleFunc("GET /plugins/{id}/console/asset", s.authAsset(s.handlePluginConsoleAsset))
-	mux.HandleFunc("POST /plugins/{id}/console/decision", s.auth(s.handlePluginConsoleDecision))
-	mux.HandleFunc("POST /plugins/{id}/console/batch", s.auth(s.handlePluginConsoleBatch))
-	mux.HandleFunc("POST /plugins/{id}/console/tags", s.auth(s.handlePluginConsoleTags))
-	mux.HandleFunc("GET /assets/console-bridge.js", s.auth(s.handleConsoleBridgeScript))
 	mux.HandleFunc("GET /messages", s.auth(s.handleMessages))
 	mux.HandleFunc("GET /messages/export", s.auth(s.handleMessagesExport))
+	mux.HandleFunc("GET /media/{blobId}", s.auth(s.handleMedia))
+	mux.HandleFunc("GET /logs", s.auth(s.handleLogsPage))
+	mux.HandleFunc("GET /adapters", s.auth(s.handleAdapters))
+	mux.HandleFunc("POST /channels/{channelId}/owner", s.auth(s.handleChannelOwner))
+	mux.HandleFunc("POST /channels/{channelId}/mode", s.auth(s.handleChannelMode))
+	mux.HandleFunc("POST /channels/{channelId}/login/start", s.auth(s.handleLoginStart))
+	mux.HandleFunc("POST /channels/{channelId}/login/submit", s.auth(s.handleChannelLoginSubmit))
+	mux.HandleFunc("POST /channels/{channelId}/login/cancel", s.auth(s.handleLoginCancel))
+	mux.HandleFunc("GET /channels/{channelId}/login/state", s.auth(s.handleLoginState))
+	mux.HandleFunc("GET /plugins", s.auth(s.handlePlugins))
+	mux.HandleFunc("POST /plugins/{pluginId}/access/mode", s.auth(s.handlePluginAccessMode))
+	mux.HandleFunc("POST /plugins/{pluginId}/access/data-scope", s.auth(s.handlePluginDataScope))
+	mux.HandleFunc("POST /plugins/{pluginId}/access/send-scope", s.auth(s.handlePluginSendScope))
+	mux.HandleFunc("POST /plugins/{pluginId}/uninstall", s.auth(s.handlePluginUninstall))
+	mux.HandleFunc("POST /plugins/install", s.auth(s.handlePluginInstall))
+	mux.HandleFunc("POST /plugins/install/preview", s.auth(s.handlePluginInstallPreview))
+	mux.HandleFunc("POST /plugins/{pluginId}/start", s.auth(s.handlePluginStart))
+	mux.HandleFunc("POST /plugins/{pluginId}/stop", s.auth(s.handlePluginStop))
+	mux.HandleFunc("POST /plugins/{pluginId}/restart", s.auth(s.handlePluginRestart))
+	mux.HandleFunc("GET /plugins/{pluginId}/logs", s.auth(s.handlePluginLogs))
+	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes", s.auth(s.handlePluginAccessAdd))
+	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes/delete", s.auth(s.handlePluginAccessDelete))
+	mux.HandleFunc("POST /plugins/capabilities/approve", s.auth(s.handlePluginCapabilitiesApprove))
+	mux.HandleFunc("POST /plugins/{pluginId}/capabilities", s.auth(s.handlePluginCapabilityUpdate))
+	mux.HandleFunc("POST /plugins/{pluginId}/capabilities/revoke", s.auth(s.handlePluginCapabilitiesRevoke))
+	mux.HandleFunc("POST /plugins/{pluginId}/settings", s.auth(s.handlePluginSettingsSave))
+	mux.HandleFunc("POST /plugins/{pluginId}/settings/clear", s.auth(s.handlePluginSettingsClear))
+	mux.HandleFunc("GET /access", s.auth(s.handleAccess))
+	mux.HandleFunc("POST /access/conversations", s.auth(s.handleAccessSave))
+	mux.HandleFunc("POST /access/conversations/delete", s.auth(s.handleAccessDelete))
+	mux.HandleFunc("GET /audit", s.auth(s.handleAudit))
 	mux.HandleFunc("GET /data", s.auth(s.handleData))
 	mux.HandleFunc("POST /data/query", s.auth(s.handleDataQuery))
-	mux.HandleFunc("GET /settings", s.auth(s.handleSettings))
-	mux.HandleFunc("POST /settings", s.auth(s.handleSettingsSave))
-	mux.HandleFunc("GET /permissions", s.auth(s.handlePermissions))
-	mux.HandleFunc("POST /permissions/policy", s.auth(s.handlePermissionPolicy))
-	mux.HandleFunc("POST /permissions/role", s.auth(s.handlePermissionRole))
-	mux.HandleFunc("POST /permissions/plugin-admin", s.auth(s.handlePermissionPluginAdmin))
-	mux.HandleFunc("POST /permissions/exception", s.auth(s.handlePermissionException))
-	mux.HandleFunc("POST /permissions/no-mention", s.auth(s.handlePermissionNoMention))
-	mux.HandleFunc("POST /permissions/names", s.auth(s.handlePermissionNames))
 	mux.HandleFunc("GET /api/logs/tail", s.auth(s.handleLogsTail))
 	mux.HandleFunc("GET /api/status", s.auth(s.handleStatusAPI))
 	mux.HandleFunc("GET /favicon.svg", handleFavicon)
 	mux.HandleFunc("GET /favicon.ico", handleFavicon)
 	mux.HandleFunc("GET /assets/theme.js", handleThemeScript)
-	mux.HandleFunc("GET /assets/permissions.js", handlePermissionsScript)
-	mux.HandleFunc("GET /assets/console.js", handleAssetScript("assets/console.js"))
-	mux.HandleFunc("GET /assets/plugins.js", handleAssetScript("assets/plugins.js"))
 	mux.HandleFunc("GET /assets/data.js", handleAssetScript("assets/data.js"))
+	mux.HandleFunc("GET /assets/logs.js", handleAssetScript("assets/logs.js"))
+	mux.HandleFunc("GET /assets/status-poll.js", handleAssetScript("assets/status-poll.js"))
+	mux.HandleFunc("GET /assets/media.js", handleAssetScript("assets/media.js"))
+	mux.HandleFunc("GET /assets/login.js", handleAssetScript("assets/login.js"))
+	mux.HandleFunc("GET /assets/capabilities.js", handleAssetScript("assets/capabilities.js"))
+	mux.HandleFunc("GET /assets/plugins.js", handleAssetScript("assets/plugins.js"))
+	mux.HandleFunc("GET /assets/messages.js", handleAssetScript("assets/messages.js"))
+	mux.HandleFunc("GET /assets/install.js", handleAssetScript("assets/install.js"))
+	mux.HandleFunc("GET /assets/adapters.js", handleAssetScript("assets/adapters.js"))
 	for _, page := range s.adapterPages {
 		page := page
 		prefix := page.Path + "/"
@@ -224,7 +249,52 @@ func (s *Server) Handler() http.Handler {
 			http.StripPrefix(page.Path, page.Handler).ServeHTTP(w, r)
 		}))
 	}
-	return s.headers(mux)
+	// Adapter lifecycle routes share the /adapters/<id>/ shape with adapter-owned
+	// pages mounted below. Go's ServeMux refuses two such dynamic patterns in one
+	// mux, so they live in their own mux and are dispatched first. A path that
+	// matches no lifecycle route falls through to the page mux unchanged.
+	adapterMux := http.NewServeMux()
+	adapterMux.Handle("POST /adapters/install/preview", s.auth(s.handleAdapterInstallPreview))
+	adapterMux.Handle("POST /adapters/install", s.auth(s.handleAdapterInstall))
+	adapterMux.Handle("POST /adapters/{adapterId}/start", s.auth(s.handleAdapterStart))
+	adapterMux.Handle("POST /adapters/{adapterId}/stop", s.auth(s.handleAdapterStop))
+	adapterMux.Handle("POST /adapters/{adapterId}/restart", s.auth(s.handleAdapterRestart))
+	adapterMux.Handle("GET /adapters/{adapterId}/logs", s.auth(s.handleAdapterLogs))
+	adapterMux.Handle("POST /adapters/{adapterId}/uninstall", s.auth(s.handleAdapterUninstall))
+
+	// The internal shutdown path is dispatched before the mux so a disabled
+	// endpoint is indistinguishable from a missing one (404 for every method),
+	// and so it can coexist with the catch-all "GET /" route.
+	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/shutdown" {
+			s.handleInternalShutdown(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/adapters/") {
+			// Handler reports the match; ServeHTTP performs the dispatch that
+			// populates PathValue for the lifecycle handlers.
+			if _, pattern := adapterMux.Handler(r); pattern != "" {
+				adapterMux.ServeHTTP(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+	root := s.headers(base)
+	if s.extension == nil {
+		return root
+	}
+	// The extension protocol owns every /v1/ request before the console mux
+	// sees it. Dispatching here rather than registering "/v1/" on the same
+	// mux avoids a Go 1.22 ServeMux conflict with the catch-all "GET /" page
+	// route, and keeps extension traffic out of the console's cookie checks.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") {
+			s.extension.ServeHTTP(w, r)
+			return
+		}
+		root.ServeHTTP(w, r)
+	})
 }
 
 // handleAssetScript serves a small static script from the embedded assets. The
@@ -237,7 +307,9 @@ func handleAssetScript(names ...string) http.HandlerFunc {
 				continue
 			}
 			w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "private, max-age=86400")
+			// panelVersion is a release constant, not a content hash, so a long
+			// max-age would keep serving stale scripts after an upgrade.
+			w.Header().Set("Cache-Control", "no-cache")
 			_, _ = w.Write(data)
 			return
 		}
@@ -254,20 +326,7 @@ func handleThemeScript(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
-	_, _ = w.Write(data)
-}
-
-// handlePermissionsScript serves the auto-submit behaviour of the plugin
-// selector on the permission page. It is public and contains no data.
-func handlePermissionsScript(w http.ResponseWriter, _ *http.Request) {
-	data, err := assetFS.ReadFile("assets/permissions.js")
-	if err != nil {
-		http.Error(w, "script unavailable", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(data)
 }
 
@@ -284,10 +343,21 @@ func handleFavicon(w http.ResponseWriter, _ *http.Request) {
 	_, _ = io.WriteString(w, faviconSVG)
 }
 
-// Run serves until ctx is cancelled.
+// Run binds the configured panel address and serves until ctx is cancelled.
+// Callers that need the actual bound address (for example to publish it in
+// runtime.json) should bind with config.Config.Listen and call Serve.
 func (s *Server) Run(ctx context.Context) error {
+	listener, err := s.cfg.Listen()
+	if err != nil {
+		return err
+	}
+	return s.Serve(ctx, listener)
+}
+
+// Serve serves the panel on an already-bound listener until ctx is cancelled.
+// The caller owns the listener and must close it if Serve is not reached.
+func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
 	server := &http.Server{
-		Addr:              s.cfg.ListenAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       90 * time.Second,
@@ -299,11 +369,45 @@ func (s *Server) Run(ctx context.Context) error {
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
-	s.logger.Info("admin panel listening", "addr", s.cfg.ListenAddr)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	s.logger.Info("admin panel listening", "addr", listener.Addr().String())
+	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// handleInternalShutdown lets a local supervisor stop the host. It is reachable
+// only from loopback and requires a token from RELAYBOT_SHUTDOWN_TOKEN. When
+// that variable is empty the route does not exist at all (404).
+func (s *Server) handleInternalShutdown(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimSpace(os.Getenv("RELAYBOT_SHUTDOWN_TOKEN"))
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ip := net.ParseIP(remoteIP(r))
+	if ip == nil || !ip.IsLoopback() {
+		http.Error(w, "shutdown is only available on loopback", http.StatusForbidden)
+		return
+	}
+	if !security.EqualToken(token, strings.TrimSpace(r.Header.Get("X-RelayBot-Shutdown-Token"))) {
+		http.Error(w, "invalid shutdown token", http.StatusForbidden)
+		return
+	}
+	if s.shutdown == nil {
+		http.Error(w, "shutdown is not configured", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	s.shutdown()
 }
 
 func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
@@ -313,22 +417,11 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Ping(ctx); err != nil {
 		problems = append(problems, "database")
 	}
-	enabled, _ := s.store.ListEnabledPlugins(ctx)
-	running := 0
-	for _, plugin := range enabled {
-		if plugin.Status == "running" {
-			running++
-		}
-	}
 	payload := map[string]any{
 		"ok": len(problems) == 0, "problems": problems,
-		"plugins_enabled": len(enabled), "plugins_running": running,
 	}
 	if s.channels != nil {
 		payload["channels"] = s.channels.Snapshot()
-	}
-	if s.tools != nil {
-		payload["tools"] = s.tools.Snapshot()
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	code := http.StatusOK
@@ -340,21 +433,54 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 }
 
 type pageData struct {
-	Title          string
-	Actor          string
-	CSRF           string
-	Message        string
-	Error          string
-	Nav            string
-	Refresh        int
-	Channels       []channelStatusView
-	ChannelsOnline int
-	AdapterPages   []adapterPageView
-	Stats          domain.Stats
-	Plugins        []pluginView
-	PluginCount    int
-	Messages       []domain.Message
-	Filter         domain.MessageFilter
+	Title   string
+	Actor   string
+	CSRF    string
+	Message string
+	Error   string
+	// SetupToken is filled only by the first-run setup page so the browser can
+	// prefill the token input. It is never logged.
+	SetupToken       string
+	Nav              string
+	Refresh          int
+	Host             HostView
+	ChannelsOnline   int
+	ChannelsTotal    int
+	ChannelRows      []channelRowView
+	AdapterPages     []adapterPageView
+	AdapterProcesses []AdapterProcessView
+	// AdapterInstalls are installed adapter packages with no live session.
+	AdapterInstalls        []AdapterInstallView
+	AdapterRunnerAvailable bool
+	// AdapterInstallPreview is reserved for the adapter install form. The
+	// preview endpoint returns JSON; the page can render this field after a
+	// future navigation.
+	AdapterInstallPreview *AdapterPackagePreview
+	// LoginFlows maps a channel id to its in-memory login state. It is only
+	// filled for channels that reported login methods.
+	LoginFlows    map[string]LoginView
+	Plugins       []PluginView
+	PluginsOnline int
+	// PluginInstalls are installed packages with no live session. They are
+	// shown separately from online plugin cards.
+	PluginInstalls        []PluginInstallView
+	PluginRunnerAvailable bool
+	// PendingCapabilityGroups drives the authorization dialog the layout
+	// renders on every page.
+	PendingCapabilityGroups []CapabilityGroupView
+	AccessChannels          []accessChannelRow
+	AccessOverrides         []accessOverrideRow
+	AccessConvs             []messageOption
+	AuditEvents             []domain.AuditEvent
+	AuditActor              string
+	AuditAction             string
+	AuditQuery              string
+	Messages                []domain.Message
+	// MessageMedia holds the blob attachments of the message at the same index
+	// as Messages, so a row can render its download links without re-parsing
+	// SegmentsJSON in the template.
+	MessageMedia [][]mediaView
+	Filter       domain.MessageFilter
 	// MessageFrom/To are the date-input values; Filter.To is stored as the
 	// exclusive end of the day, so it must be rendered one day earlier.
 	MessageFrom     string
@@ -368,26 +494,23 @@ type pageData struct {
 	// MessageOptions feed the searchable conversation and sender pickers.
 	ConversationOptions []messageOption
 	SenderOptions       []messageOption
-	Settings            settingsView
-	Permissions         permissionsView
-	Audit               []domain.AuditEvent
-	Errors              []domain.ErrorEvent
-	HasAdmin            bool
+	ChannelOptions      []messageOption
 	Version             string
 	Query               string
 	DataSchema          []store.SchemaTable
 	DataSQL             string
 	DataResult          *store.QueryResult
 	DataError           string
-
-	Console consoleView
+	// DataPresets are the read-only shortcut queries rendered as buttons.
+	DataPresets []dataPreset
 }
 
 func (s *Server) baseData(r *http.Request, session store.AdminSession, title string) pageData {
 	return pageData{
 		Title: title, Actor: session.Actor, CSRF: session.CSRF, Nav: navKey(r.URL.Path),
 		Message: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("err"),
-		Version: "0.1.0", AdapterPages: s.adapterPageViews(),
+		Version: panelVersion, AdapterPages: s.adapterPageViews(),
+		PendingCapabilityGroups: s.pendingCapabilityGroups(r.Context(), s.pluginViews()),
 	}
 }
 
@@ -493,7 +616,7 @@ func (s *Server) render(w http.ResponseWriter, name string, data pageData) {
 func (s *Server) redirect(w http.ResponseWriter, r *http.Request, message, problem string) {
 	target := r.Referer()
 	if target == "" {
-		target = "/plugins"
+		target = "/"
 	}
 	if parsed, err := url.Parse(target); err == nil {
 		query := parsed.Query()
@@ -507,31 +630,6 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request, message, probl
 		target = parsed.String()
 	}
 	http.Redirect(w, r, target, http.StatusSeeOther)
-}
-
-func (s *Server) setting(ctx context.Context, key string) string {
-	value, _, _ := s.store.GetSetting(ctx, key)
-	return value
-}
-
-// describeIDs turns a comma-separated wxid setting into a readable list with
-// resolved names, so the settings page confirms who holds each role.
-func (s *Server) describeIDs(ctx context.Context, raw string) string {
-	set := perm.ParseIDs(raw)
-	ids := make([]string, 0, len(set))
-	for id := range set {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	parts := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if name := s.subjectName(ctx, "", id); name != "" && name != id {
-			parts = append(parts, name+"（"+id+"）")
-			continue
-		}
-		parts = append(parts, id)
-	}
-	return strings.Join(parts, "、")
 }
 
 func (s *Server) publicError(err error) string {

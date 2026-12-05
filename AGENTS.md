@@ -8,17 +8,24 @@ To avoid stepping on each other:
 - When finishing, report changed files, tests run, and remaining risks.
 - 启动联调宿主时使用独立端口（`RELAYBOT_LISTEN` / `RELAYBOT_CORE_ADDR`）和独立数据目录；多个会话并行调试时复制出独立名称的可执行文件（如 `relaybot-dev.exe`），不要按 `relaybot.exe` / `golem-core.exe` 进程名批量结束进程。
 
+# 工作区与仓库边界
+
+- 本地工作区是 `C:\Users\relaybot\relaybot-workspace\`：`relaybot`（本仓库，宿主）、`relaybot-adapters`、`relaybot-plugins` 三个独立 git 仓库，外加不入库的 `relaybot-dev`（可执行文件、数据、日志）。根目录的 `go.work` 把三个模块连成一个 Go workspace。
+- 依赖方向：适配器/插件只依赖宿主公开包（`channel`、`channel/protocol`、`channel/extension`），不要 import 宿主的 `internal/...`。宿主也不要反过来依赖适配器/插件仓库。
+- 新增适配器或插件时放在对应仓库，不要把业务代码重新塞回宿主。
+
 # 外部文档
 
 - Golem Core / SDK 的 HTTP 接口文档以官方为准：<https://golem.apifox.cn/llms.txt>（文档站 <https://golem.apifox.cn>）。接口快照不随本仓库分发；涉及 Core 接口（语音转文字、下载语音、消息同步等）时现查官方文档，不要凭记忆猜接口。
-- 构建与发布脚本在本机 `scripts/` 目录（已 gitignore，不入库）：`build.ps1`、`build.sh`、`Makefile` 和本地部署描述。部署平台、域名、反向代理和服务名属于外部部署方案，不写进仓库文档或代码。
+- 构建与发布脚本在本机 `scripts/` 目录（已 gitignore，不入库）：`build-release.ps1`、Linux unit/安装脚本和本地部署描述。部署平台、域名、反向代理和服务名属于外部部署方案，不写进仓库文档或代码。
+- 用户可见发行物只有一个可执行文件：Windows `RelayBot.exe`，Linux `relaybot`。不要重新拆成多个用户可见 exe；host/runner/桌面壳通过 `--mode` 区分。
 
 # 开发与发布流程
 
-- 插件开发与调试：在本机启动真实宿主（独立数据目录和回环端口），通过控制台安装/覆盖插件后联调；宿主日志就是调试入口。开发桥已删除，不再有远程 attach 方式。
-- 插件正式发布：用户确认版本后，从 relaybot 控制台「插件」页上传 zip 或 exe（写入 `data/plugins/<id>/override` 覆盖层）。
+- 旧插件栈（Golem SDK ABI、`pluginhost`、`pluginabi`、`router`、`perm`、`hostcmd`、内置插件、控制台插件/权限页）已整体删除。不要在仓库里恢复这些目录或表格；业务插件将按 `docs/plugin-contract.md` 的扩展协议重新实现。
+- 扩展适配器调试：在本机启动真实宿主（独立数据目录和回环端口 `RELAYBOT_LISTEN` / `RELAYBOT_EXT_LISTEN`），让适配器进程通过扩展协议注册；宿主日志就是调试入口。
 - 宿主发布：只做宿主二进制/Core 变更后的整包发布，由本机私有部署方案执行；仓库不包含部署配置。
-- 不要因为插件改动就整包发布：先在真实宿主里完成插件调试，确认后再走控制台上传。
+- 不要因为适配器或文档改动就整包发布：先在真实宿主里完成联调再发布。
 
 # 本地联调浏览器
 

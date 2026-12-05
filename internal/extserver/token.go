@@ -32,11 +32,33 @@ func EnsureBootstrapToken(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("extserver: generate bootstrap token: %w", err)
 	}
-	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("extserver: write bootstrap token: %w", err)
-	}
-	if err := security.ProtectFile(path); err != nil {
-		return "", fmt.Errorf("extserver: protect bootstrap token: %w", err)
+	if err := WriteBootstrapToken(path, token); err != nil {
+		return "", err
 	}
 	return token, nil
+}
+
+// WriteBootstrapToken stores a caller-supplied registration token at path. It is
+// used when the deployment provides RELAYBOT_EXT_TOKEN as an environment
+// variable: adapters receive only the file path, so the value must exist on disk.
+// The value is never logged.
+func WriteBootstrapToken(path, token string) error {
+	path = strings.TrimSpace(path)
+	token = strings.TrimSpace(token)
+	if path == "" {
+		return errors.New("extserver: bootstrap token path is empty")
+	}
+	if token == "" {
+		return errors.New("extserver: bootstrap token is empty")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return fmt.Errorf("extserver: create secret directory: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(token+"\n"), 0o600); err != nil {
+		return fmt.Errorf("extserver: write bootstrap token: %w", err)
+	}
+	if err := security.ProtectFile(path); err != nil {
+		return fmt.Errorf("extserver: protect bootstrap token: %w", err)
+	}
+	return nil
 }

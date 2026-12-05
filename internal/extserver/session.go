@@ -3,6 +3,7 @@ package extserver
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -24,14 +25,105 @@ type Session struct {
 
 	commands chan protocol.Frame
 	senders  map[channel.ChannelID]*Sender
+	accounts map[channel.ChannelID]channel.Account
 
-	mu        sync.Mutex
-	pending   map[string]chan protocol.Frame
-	seenAt    time.Time
-	streaming bool
+	mu           sync.Mutex
+	pending      map[string]chan protocol.Frame
+	seenAt       time.Time
+	registeredAt time.Time
+	streaming    bool
 
 	closed    chan struct{}
 	closeOnce sync.Once
+}
+
+// PluginSession is the host-side view of a registered plugin. The plugin
+// runtime stores these and uses them to deliver dispatch views and tool calls.
+// Methods are safe to call after the session closes; they return ErrUnavailable.
+type PluginSession interface {
+	ExtensionID() string
+	Kind() protocol.Kind
+	PluginManifest() protocol.Manifest
+	Invoke(ctx context.Context, invocation protocol.Invocation) (protocol.InvocationResult, error)
+	RunTool(ctx context.Context, name string, arguments json.RawMessage) (protocol.ToolResult, error)
+	// PushConfig sends the current settings document to the plugin and waits
+	// for its acknowledgement.
+	PushConfig(ctx context.Context, settings json.RawMessage) error
+	// Shutdown asks the plugin to exit. The client does not answer a shutdown
+	// frame, so the host only knows it worked when the session disappears.
+	Shutdown(ctx context.Context, reason string) error
+}
+
+func (s *Session) ExtensionID() string { return s.adapterID }
+
+func (s *Session) Kind() protocol.Kind { return s.manifest.Kind }
+
+func (s *Session) PluginManifest() protocol.Manifest { return s.manifest }
+
+func (s *Session) Invoke(ctx context.Context, invocation protocol.Invocation) (protocol.InvocationResult, error) {
+	frame, err := protocol.NewInvokeFrame(randomID("inv_", 12), invocation)
+	if err != nil {
+		return protocol.InvocationResult{}, err
+	}
+	result, err := s.call(ctx, frame)
+	if err != nil {
+		return protocol.InvocationResult{}, err
+	}
+	var payload protocol.InvocationResult
+	if len(result.Payload) > 0 {
+		if err := result.DecodePayload(&payload); err != nil {
+			return protocol.InvocationResult{}, err
+		}
+	}
+	return payload, nil
+}
+
+func (s *Session) RunTool(ctx context.Context, name string, arguments json.RawMessage) (protocol.ToolResult, error) {
+	frame, err := protocol.NewToolCallFrame(randomID("call_", 12), name, arguments)
+	if err != nil {
+		return protocol.ToolResult{}, err
+	}
+	result, err := s.call(ctx, frame)
+	if err != nil {
+		return protocol.ToolResult{}, err
+	}
+	var payload protocol.ToolResult
+	if len(result.Payload) > 0 {
+		if err := result.DecodePayload(&payload); err != nil {
+			return protocol.ToolResult{}, err
+		}
+	}
+	return payload, nil
+}
+
+func (s *Session) PushConfig(ctx context.Context, settings json.RawMessage) error {
+	if len(settings) == 0 {
+		settings = json.RawMessage(`{}`)
+	}
+	frame, err := protocol.NewConfigFrame(randomID("cfg_", 12), settings)
+	if err != nil {
+		return err
+	}
+	_, err = s.call(ctx, frame)
+	return err
+}
+
+// Shutdown enqueues a shutdown frame. A compliant client closes its stream and
+// exits without posting a result, so this only confirms the frame was queued;
+// callers that need a stopped process must wait for the session to disappear.
+func (s *Session) Shutdown(ctx context.Context, reason string) error {
+	frame, err := protocol.NewShutdownFrame(randomID("shut_", 12), reason)
+	if err != nil {
+		return err
+	}
+	select {
+	case s.commands <- frame:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.closed:
+		return fmt.Errorf("%w: extension session is closed", channel.ErrUnavailable)
+	}
 }
 
 func (s *Session) tokenMatches(token string) bool {
@@ -97,6 +189,9 @@ func (s *Session) close() {
 			for _, sender := range s.senderList() {
 				s.server.cfg.OnChannelRemoved(sender)
 			}
+		}
+		if s.manifest.Kind == protocol.KindPlugin && s.server.cfg.OnPluginRemoved != nil {
+			s.server.cfg.OnPluginRemoved(s)
 		}
 	})
 }
@@ -164,6 +259,9 @@ func (s *Session) deliverResult(frame protocol.Frame) bool {
 }
 
 func (s *Session) acceptsEvent(event channel.Event) error {
+	if s.manifest.Kind != protocol.KindAdapter {
+		return fmt.Errorf("only adapter sessions may submit events")
+	}
 	if event.Type == "" || event.ID == "" {
 		return fmt.Errorf("event has no id or type")
 	}
@@ -172,6 +270,14 @@ func (s *Session) acceptsEvent(event channel.Event) error {
 	}
 	if event.Type == channel.EventMessageCreated && event.Message == nil {
 		return fmt.Errorf("message.created event has no message")
+	}
+	if event.Type == channel.EventMessageRecalled {
+		if event.Recall == nil || event.Recall.Message.ID == "" {
+			return fmt.Errorf("message.recalled event has no target message")
+		}
+		if event.Recall.Message.ChannelID != "" && event.Recall.Message.ChannelID != event.ChannelID {
+			return fmt.Errorf("message.recalled target belongs to another channel")
+		}
 	}
 	declared := false
 	for _, name := range s.manifest.Events {
@@ -197,17 +303,19 @@ func (s *Server) installSession(manifest protocol.Manifest, remote string) (*Ses
 		capabilities = manifest.Capabilities.ToChannel()
 	}
 	session := &Session{
-		id:        randomID("ses_", 16),
-		adapterID: manifest.ID,
-		token:     randomID("", 32),
-		manifest:  manifest,
-		remote:    remote,
-		server:    s,
-		commands:  make(chan protocol.Frame, s.cfg.MaxOutstandingCommands),
-		senders:   make(map[channel.ChannelID]*Sender),
-		pending:   make(map[string]chan protocol.Frame),
-		seenAt:    time.Now(),
-		closed:    make(chan struct{}),
+		id:           randomID("ses_", 16),
+		adapterID:    manifest.ID,
+		token:        randomID("", 32),
+		manifest:     manifest,
+		remote:       remote,
+		server:       s,
+		commands:     make(chan protocol.Frame, s.cfg.MaxOutstandingCommands),
+		senders:      make(map[channel.ChannelID]*Sender),
+		accounts:     make(map[channel.ChannelID]channel.Account),
+		pending:      make(map[string]chan protocol.Frame),
+		seenAt:       time.Now(),
+		registeredAt: time.Now(),
+		closed:       make(chan struct{}),
 	}
 	if manifest.Kind == protocol.KindAdapter {
 		for _, descriptor := range manifest.Channels {
@@ -217,6 +325,13 @@ func (s *Server) installSession(manifest protocol.Manifest, remote string) (*Ses
 				id:      id,
 				name:    descriptor.Name,
 				caps:    capabilities,
+			}
+			if descriptor.Account.ID != "" {
+				session.accounts[id] = channel.Account{
+					ID:     descriptor.Account.ID,
+					Name:   descriptor.Account.Name,
+					Online: descriptor.Account.Online,
+				}
 			}
 		}
 	}
@@ -231,6 +346,19 @@ func (s *Server) installSession(manifest protocol.Manifest, remote string) (*Ses
 	s.byAdapter[session.adapterID] = session
 	s.mu.Unlock()
 	return session, replaced
+}
+
+// ExtensionSession returns the live session registered by one extension id.
+// It is a read-only lookup for host lifecycle code; the extension protocol and
+// session ownership stay in this package.
+func (s *Server) ExtensionSession(id string) (PluginSession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.byAdapter[id]
+	if !ok || session == nil {
+		return nil, false
+	}
+	return session, true
 }
 
 // SenderFor returns the extension-backed sender for a registered channel.

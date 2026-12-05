@@ -39,7 +39,7 @@ type AccountStatus struct {
 }
 
 // MessageRef is the wire form of channel.MessageRef. RestoreData stays opaque
-// to the host and to plugins.
+// to the host and to extensions.
 type MessageRef struct {
 	ChannelID   string          `json:"channelId"`
 	ID          string          `json:"id"`
@@ -67,6 +67,9 @@ type Media struct {
 	Width     int    `json:"width,omitempty"`
 	Height    int    `json:"height,omitempty"`
 	Thumbnail *Media `json:"thumbnail,omitempty"`
+	// Data carries inline bytes for quoted-message media under the host
+	// threshold. Outbound and ordinary message media leave it empty.
+	Data []byte `json:"data,omitempty"`
 }
 
 // Passthrough is platform-specific content the host does not interpret.
@@ -75,7 +78,19 @@ type Passthrough struct {
 	Data   json.RawMessage `json:"data"`
 }
 
+// Quote is the wire form of channel.Quote.
+type Quote struct {
+	Ref      MessageRef `json:"ref"`
+	Sender   Actor      `json:"sender"`
+	Segments []Segment  `json:"segments,omitempty"`
+	Text     string     `json:"text,omitempty"`
+}
+
 // Message is the wire form of channel.Message.
+//
+// MentionedBot and QuotedBot are accepted for older adapters but the host does
+// not use them for wake decisions; it derives those from the channel's bot
+// account, the ordered mentions and Quote.Sender.
 type Message struct {
 	Ref          MessageRef   `json:"ref"`
 	Segments     []Segment    `json:"segments,omitempty"`
@@ -83,7 +98,16 @@ type Message struct {
 	MentionedBot bool         `json:"mentionedBot,omitempty"`
 	QuotedBot    bool         `json:"quotedBot,omitempty"`
 	ReplyTo      *MessageRef  `json:"replyTo,omitempty"`
+	Quote        *Quote       `json:"quote,omitempty"`
 	Passthrough  *Passthrough `json:"passthrough,omitempty"`
+}
+
+// RecallNotice is the wire form of channel.RecallNotice.
+type RecallNotice struct {
+	Message  MessageRef `json:"message"`
+	Sender   Actor      `json:"sender,omitempty"`
+	Operator Actor      `json:"operator,omitempty"`
+	Reason   string     `json:"reason,omitempty"`
 }
 
 // Event is the wire form of channel.Event.
@@ -97,6 +121,7 @@ type Event struct {
 	Sender       Actor           `json:"sender"`
 	Message      *Message        `json:"message,omitempty"`
 	Account      *AccountStatus  `json:"account,omitempty"`
+	Recall       *RecallNotice   `json:"recall,omitempty"`
 	Raw          json.RawMessage `json:"raw,omitempty"`
 }
 
@@ -185,7 +210,28 @@ func EventToWire(event channel.Event) Event {
 	if event.Account != nil {
 		wire.Account = accountStatusToWire(*event.Account)
 	}
+	if event.Recall != nil {
+		wire.Recall = recallNoticeToWire(*event.Recall)
+	}
 	return wire
+}
+
+func recallNoticeToWire(notice channel.RecallNotice) *RecallNotice {
+	return &RecallNotice{
+		Message:  refToWire(notice.Message),
+		Sender:   actorToWire(notice.Sender),
+		Operator: actorToWire(notice.Operator),
+		Reason:   notice.Reason,
+	}
+}
+
+func recallNoticeFromWire(wire RecallNotice) channel.RecallNotice {
+	return channel.RecallNotice{
+		Message:  refFromWire(wire.Message),
+		Sender:   actorFromWire(wire.Sender),
+		Operator: actorFromWire(wire.Operator),
+		Reason:   wire.Reason,
+	}
 }
 
 // EventFromWire converts a wire event into the host model.
@@ -228,6 +274,10 @@ func EventFromWire(wire Event) (channel.Event, error) {
 		status := accountStatusFromWire(*wire.Account)
 		event.Account = &status
 	}
+	if wire.Recall != nil {
+		notice := recallNoticeFromWire(*wire.Recall)
+		event.Recall = &notice
+	}
 	return event, nil
 }
 
@@ -251,10 +301,58 @@ func messageToWire(message channel.Message) *Message {
 		ref := refToWire(*message.ReplyTo)
 		wire.ReplyTo = &ref
 	}
+	if message.Quote != nil {
+		quote := quoteToWire(*message.Quote)
+		wire.Quote = &quote
+	}
 	if message.Passthrough != nil {
 		wire.Passthrough = &Passthrough{Format: message.Passthrough.Format, Data: message.Passthrough.Data}
 	}
 	return wire
+}
+
+func quoteToWire(quote channel.Quote) Quote {
+	wire := Quote{
+		Ref:    refToWire(quote.Ref),
+		Sender: actorToWire(quote.Sender),
+		Text:   quote.Text,
+	}
+	for _, segment := range quote.Segments {
+		wire.Segments = append(wire.Segments, segmentToWire(segment))
+	}
+	return wire
+}
+
+func quoteFromWire(wire Quote) (channel.Quote, error) {
+	quote := channel.Quote{
+		Ref:    refFromWire(wire.Ref),
+		Sender: actorFromWire(wire.Sender),
+		Text:   wire.Text,
+	}
+	for _, segment := range wire.Segments {
+		converted, err := segmentFromWire(segment)
+		if err != nil {
+			return channel.Quote{}, err
+		}
+		quote.Segments = append(quote.Segments, converted)
+	}
+	return quote, nil
+}
+
+func actorToWire(actor channel.Actor) Actor {
+	return Actor{
+		ChannelID: string(actor.ChannelID),
+		ID:        actor.ID,
+		Name:      actor.Name,
+	}
+}
+
+func actorFromWire(wire Actor) channel.Actor {
+	return channel.Actor{
+		ChannelID: channel.ChannelID(wire.ChannelID),
+		ID:        wire.ID,
+		Name:      wire.Name,
+	}
 }
 
 func messageFromWire(wire Message) (channel.Message, error) {
@@ -280,6 +378,13 @@ func messageFromWire(wire Message) (channel.Message, error) {
 	if wire.ReplyTo != nil {
 		ref := refFromWire(*wire.ReplyTo)
 		message.ReplyTo = &ref
+	}
+	if wire.Quote != nil {
+		quote, err := quoteFromWire(*wire.Quote)
+		if err != nil {
+			return channel.Message{}, err
+		}
+		message.Quote = &quote
 	}
 	if wire.Passthrough != nil {
 		message.Passthrough = &channel.Passthrough{Format: wire.Passthrough.Format, Data: wire.Passthrough.Data}
@@ -598,6 +703,49 @@ func constraintsFromWire(wire Constraints) *channel.Constraints {
 	return constraints
 }
 
+// SegmentsToWire converts host segments into wire segments.
+func SegmentsToWire(segments []channel.Segment) []Segment {
+	if len(segments) == 0 {
+		return nil
+	}
+	result := make([]Segment, 0, len(segments))
+	for _, segment := range segments {
+		result = append(result, segmentToWire(segment))
+	}
+	return result
+}
+
+// SegmentsFromWire converts wire segments into host segments.
+func SegmentsFromWire(segments []Segment) ([]channel.Segment, error) {
+	if len(segments) == 0 {
+		return nil, nil
+	}
+	result := make([]channel.Segment, 0, len(segments))
+	for _, segment := range segments {
+		converted, err := segmentFromWire(segment)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, converted)
+	}
+	return result, nil
+}
+
+// ActorsToWire converts host actors into wire actors.
+func ActorsToWire(actors []channel.Actor) []Actor {
+	if len(actors) == 0 {
+		return nil
+	}
+	result := make([]Actor, 0, len(actors))
+	for _, actor := range actors {
+		result = append(result, actorToWire(actor))
+	}
+	return result
+}
+
+// QuoteToWire converts a host quote into its wire form.
+func QuoteToWire(quote channel.Quote) Quote { return quoteToWire(quote) }
+
 func segmentToWire(segment channel.Segment) Segment {
 	wire := Segment{Type: string(segment.Type), Text: segment.Text}
 	if segment.Media != nil {
@@ -630,6 +778,7 @@ func mediaToWire(media channel.Media) *Media {
 		Format:   media.Format,
 		Width:    media.Width,
 		Height:   media.Height,
+		Data:     media.Data,
 	}
 	if media.Thumbnail != nil {
 		wire.Thumbnail = mediaToWire(*media.Thumbnail)
@@ -649,6 +798,7 @@ func mediaFromWire(wire Media) (channel.Media, error) {
 		Format:   wire.Format,
 		Width:    wire.Width,
 		Height:   wire.Height,
+		Data:     wire.Data,
 	}
 	if wire.Thumbnail != nil {
 		thumbnail, err := mediaFromWire(*wire.Thumbnail)

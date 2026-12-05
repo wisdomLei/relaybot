@@ -5,7 +5,7 @@
     <div class="sub">入站与出站消息、路由结果和忽略原因</div>
   </div>
   <div class="page-head-actions">
-    <a class="btn" href="/messages/export?conversation={{urlquery .Filter.ConversationID}}&amp;sender={{urlquery .Filter.SenderID}}&amp;q={{urlquery .Filter.Query}}&amp;from={{.MessageFrom}}&amp;to={{.MessageTo}}">导出 CSV</a>
+    <a class="btn" href="/messages/export?channel={{urlquery .Filter.ChannelID}}&amp;conversation={{urlquery .Filter.ConversationID}}&amp;sender={{urlquery .Filter.SenderID}}&amp;q={{urlquery .Filter.Query}}&amp;from={{.MessageFrom}}&amp;to={{.MessageTo}}">导出 CSV</a>
   </div>
 </div>
 {{template "flash" .}}
@@ -13,6 +13,12 @@
 <div class="card">
   <form method="get" action="/messages">
     <div class="message-filters">
+      <label class="field"><span>渠道</span>
+        <select name="channel">
+          <option value="">全部渠道</option>
+          {{range .ChannelOptions}}<option value="{{.ID}}" {{if eq .ID $.Filter.ChannelID}}selected{{end}}>{{.Title}}</option>{{end}}
+        </select>
+      </label>
       <label class="field"><span>会话</span>
         <select name="conversation" data-combo data-free="true" data-placeholder="全部会话（群名或 ID）">
           <option value="">全部会话</option>
@@ -40,15 +46,47 @@
 <div class="card flush">
   <div class="table-wrap" style="border:0;border-radius:0;">
     <table>
-      <thead><tr><th>时间</th><th>会话</th><th>发送者</th><th>方向</th><th>内容</th><th>状态</th></tr></thead>
+      <thead><tr><th>时间</th><th>渠道</th><th>会话</th><th>发送者</th><th>方向</th><th>内容</th><th>触发插件</th><th>状态</th></tr></thead>
       <tbody>
-      {{range .Messages}}
+      {{range $index, $message := .Messages}}
       <tr>
         <td class="muted mono" style="white-space:nowrap;">{{timefmt .Timestamp}}</td>
+        <td class="mono">{{if .ChannelID}}{{.ChannelID}}{{else}}<span class="muted">—</span>{{end}}</td>
         <td><div class="clamp-sm" title="{{.ConversationName}} {{.ConversationID}}">{{.ConversationName}}{{if .ConversationName}} {{end}}<span class="muted mono">{{.ConversationID}}</span></div></td>
         <td><div class="clamp-sm" title="{{.SenderName}} {{.SenderID}}">{{.SenderName}}{{if .SenderName}} {{end}}<span class="muted mono">{{.SenderID}}</span></div></td>
         <td>{{if eq .Direction "outbound"}}<span class="badge">发送</span>{{else}}<span class="badge muted">收到</span>{{end}}</td>
-        <td><div class="clamp" title="{{.Body}}">{{truncate .Body 120}}</div></td>
+        <td>
+          {{if .Recalled}}<div><span class="badge err">已撤回</span>{{if .RecalledBy}} <span class="muted mono">{{.RecalledBy}}</span>{{end}}{{if .RecalledAt}} <span class="muted mono">{{timefmt .RecalledAt}}</span>{{end}}{{if .RecallReason}} <span class="muted">{{.RecallReason}}</span>{{end}}</div>{{end}}
+          <div class="clamp" title="{{.Body}}"{{if .Recalled}} style="text-decoration:line-through;opacity:.65;"{{end}}>{{truncate .Body 120}}</div>
+          {{/* Mentions, reply-to and the complete quote are stored as JSON on
+               the row; messages.js expands them with textContent only. */}}
+          <div class="message-extra" data-message-extra
+               data-mentions="{{.MentionsJSON}}"
+               data-reply-to="{{.ReplyToID}}"
+               data-quote="{{.QuoteJSON}}"
+               data-quote-sender="{{.QuoteSender}}"
+               data-quote-text="{{.QuoteText}}"></div>
+          {{with index $.MessageMedia $index}}
+          <div class="media-list">
+            {{range .}}
+            <div class="media-item">
+              {{if .IsImage}}<img class="media-thumb" src="{{.InlineURL}}" alt="{{.Name}}" loading="lazy" data-media-toggle="{{.BlobID}}">{{end}}
+              <span class="media-name">{{.Name}}</span>
+              <span class="mono">{{.MIME}}</span>
+              <span>{{.SizeText}}</span>
+              <a class="btn sm" href="{{.URL}}" download>下载</a>
+              {{if .IsImage}}<button class="sm ghost" type="button" data-media-toggle="{{.BlobID}}">预览</button>{{end}}
+            </div>
+            {{if .IsImage}}
+            <div class="media-full" data-media-full="{{.BlobID}}" hidden>
+              <img src="{{.InlineURL}}" alt="{{.Name}}" loading="lazy">
+            </div>
+            {{end}}
+            {{end}}
+          </div>
+          {{end}}
+        </td>
+        <td>{{if .TriggeredPlugin}}<span class="chip accent mono">{{.TriggeredPlugin}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
         <td>
           {{if .Ignored}}<span class="badge warn">忽略 · {{.IgnoreReason}}</span>
           {{else if .SendResult}}<span class="badge ok" title="{{.SendResult}}">{{truncate .SendResult 60}}</span>
@@ -56,9 +94,9 @@
         </td>
       </tr>
       {{else}}
-      <tr><td colspan="6">
+      <tr><td colspan="8">
         {{if .MessageFiltered}}
-        <div class="empty"><strong>没有符合筛选条件的消息</strong>放宽会话、发送者或日期后重试。<div><a class="btn sm" href="/messages">清除筛选</a></div></div>
+        <div class="empty"><strong>没有符合筛选条件的消息</strong>放宽渠道、会话、发送者或日期后重试。<div><a class="btn sm" href="/messages">清除筛选</a></div></div>
         {{else}}
         <div class="empty"><strong>今天还没有消息</strong>调整日期范围，或等 Core 收到新消息。</div>
         {{end}}
@@ -74,4 +112,6 @@
   <span class="muted">第 {{.MessagePage}} / {{.MessagePages}} 页 · 每页 100 条</span>
   {{if .MessageNextURL}}<a href="{{.MessageNextURL}}">下一页 →</a>{{end}}
 </div>
+<script src="/assets/media.js?v={{.Version}}" defer></script>
+<script src="/assets/messages.js?v={{.Version}}" defer></script>
 {{template "foot" .}}{{end}}

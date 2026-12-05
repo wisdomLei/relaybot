@@ -1,0 +1,584 @@
+package pluginruntime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"relaybot/channel"
+	"relaybot/channel/protocol"
+	"relaybot/internal/channelstatus"
+	"relaybot/internal/domain"
+	"relaybot/internal/extserver"
+)
+
+// hostServices is the complete v1 whitelist. Anything else is unsupported, not
+// silently forwarded. The names are part of the manifest contract and live in
+// the protocol package; this alias keeps the runtime readable.
+var hostServices = protocol.HostServices
+
+// Call implements extserver.Config.Calls. Every service is denied unless the
+// plugin declared it in its manifest and an administrator granted it; a plugin
+// that still has undecided requests is refused entirely.
+func (r *Runtime) Call(ctx context.Context, session extserver.PluginSession, capability string, payload json.RawMessage) (json.RawMessage, error) {
+	capability = strings.TrimSpace(capability)
+	pluginID := session.ExtensionID()
+	if !hostServices[capability] {
+		return nil, fmt.Errorf("%w: host service %q", channel.ErrUnsupported, capability)
+	}
+	dataScope := protocol.ScopeScoped
+	sendScope := protocol.ScopeScoped
+	if r.store != nil {
+		granted, pending, err := r.store.PluginCapabilityState(ctx, pluginID, capability)
+		if err != nil {
+			return nil, err
+		}
+		if pending {
+			// An open request blocks the whole plugin: the administrator has
+			// not finished deciding what it may do.
+			_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "permission.denied", capability, "pending")
+			return nil, fmt.Errorf("%w: host service %s awaits administrator approval", channel.ErrPermission, capability)
+		}
+		if !granted {
+			_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "permission.denied", capability, "denied")
+			return nil, fmt.Errorf("%w: host service %s is not granted", channel.ErrPermission, capability)
+		}
+		dataScope, sendScope, err = r.store.PluginScopes(ctx, pluginID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	switch capability {
+	case "history.query":
+		return r.historyQuery(ctx, pluginID, dataScope, payload)
+	case "history.get":
+		return r.historyGet(ctx, pluginID, dataScope, payload)
+	case "media.read":
+		return r.mediaRead(ctx, pluginID, dataScope, payload)
+	case "media.put":
+		return r.mediaPut(ctx, payload)
+	case "message.send":
+		return r.messageSend(ctx, pluginID, sendScope, payload)
+	case "message.recall":
+		return r.messageRecall(ctx, pluginID, sendScope, payload)
+	case "tools.list":
+		return json.Marshal(map[string]any{"tools": r.ListTools(pluginID)})
+	case "tools.call":
+		return r.toolsCall(ctx, pluginID, payload)
+	case "channels.list":
+		return r.channelsList()
+	case "capabilities.get":
+		return r.capabilitiesGet(payload)
+	}
+	return nil, fmt.Errorf("%w: host service %q", channel.ErrUnsupported, capability)
+}
+
+type historyQuery struct {
+	ChannelID      string    `json:"channelId"`
+	ConversationID string    `json:"conversationId"`
+	MessageID      int64     `json:"messageId"`
+	Query          string    `json:"query"`
+	After          time.Time `json:"after"`
+	Before         time.Time `json:"before"`
+	Limit          int       `json:"limit"`
+	Order          string    `json:"order"`
+}
+
+func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
+	var query historyQuery
+	if len(payload) > 0 {
+		if err := json.Unmarshal(payload, &query); err != nil {
+			return nil, fmt.Errorf("history.query: %w", err)
+		}
+	}
+	channelID := strings.TrimSpace(query.ChannelID)
+	if channelID != "" && query.ConversationID != "" && !inScope(channelID, query.ConversationID) {
+		return nil, fmt.Errorf("%w: conversation is not in channel %s", channel.ErrPermission, channelID)
+	}
+	if dataScope == protocol.ScopeAll {
+		_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "history.query.cross_scope",
+			nonEmptyText(channelID, "*"), "scope_all")
+	} else {
+		// A scoped plugin may only read a conversation it was granted; a
+		// channel-wide or cross-channel scan is refused, never silently
+		// narrowed to an empty result.
+		if channelID == "" || query.ConversationID == "" {
+			return nil, fmt.Errorf("%w: history.query requires channelId and conversationId", channel.ErrPermission)
+		}
+		allowed, err := r.store.PluginAccessAllows(ctx, pluginID, query.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: conversation is not in the plugin access list", channel.ErrPermission)
+		}
+	}
+	if query.MessageID > 0 {
+		if channelID == "" {
+			return nil, fmt.Errorf("%w: history.query with messageId requires channelId", channel.ErrPermission)
+		}
+		// A message id is a direct lookup; the other filters only narrow a list
+		// and would silently change what the caller asked for.
+		message, found, err := r.store.MessageByID(ctx, query.MessageID, channelID)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: message %d", channel.ErrNotFound, query.MessageID)
+		}
+		if dataScope != protocol.ScopeAll {
+			if allowed, err := r.store.PluginAccessAllows(ctx, pluginID, message.ConversationID); err != nil {
+				return nil, err
+			} else if !allowed {
+				return nil, fmt.Errorf("%w: conversation is not in the plugin access list", channel.ErrPermission)
+			}
+		}
+		return json.Marshal(map[string]any{"messages": []historyMessage{toHistoryMessage(message)}})
+	}
+	limit := query.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	filter := domain.MessageFilter{
+		ChannelID:      channelID,
+		ConversationID: query.ConversationID,
+		Query:          query.Query,
+		From:           query.After,
+		To:             query.Before,
+		Limit:          limit,
+	}
+	var messages []domain.Message
+	var err error
+	if strings.EqualFold(query.Order, "asc") {
+		messages, err = r.store.ListMessagesAscending(ctx, filter)
+	} else {
+		messages, err = r.store.SearchMessages(ctx, filter)
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make([]historyMessage, 0, len(messages))
+	for _, message := range messages {
+		result = append(result, toHistoryMessage(message))
+	}
+	return json.Marshal(map[string]any{"messages": result})
+}
+
+type historyMessage struct {
+	MessageID        int64                `json:"messageId"`
+	ChannelID        string               `json:"channelId"`
+	ConversationID   string               `json:"conversationId"`
+	ConversationName string               `json:"conversationName,omitempty"`
+	ChatType         string               `json:"chatType"`
+	Direction        string               `json:"direction"`
+	MessageType      string               `json:"messageType"`
+	Sender           protocol.Actor       `json:"sender"`
+	Mentions         []protocol.Actor     `json:"mentions,omitempty"`
+	Body             string               `json:"body"`
+	Segments         []protocol.Segment   `json:"segments,omitempty"`
+	ReplyTo          *protocol.MessageRef `json:"replyTo,omitempty"`
+	Quote            *protocol.Quote      `json:"quote,omitempty"`
+	TriggeredPlugin  string               `json:"triggeredPlugin,omitempty"`
+	Recalled         bool                 `json:"recalled"`
+	RecalledAt       *time.Time           `json:"recalledAt,omitempty"`
+	RecalledBy       string               `json:"recalledBy,omitempty"`
+	RecallReason     string               `json:"recallReason,omitempty"`
+	Timestamp        time.Time            `json:"timestamp"`
+}
+
+func toHistoryMessage(message domain.Message) historyMessage {
+	item := historyMessage{
+		MessageID:        message.ID,
+		ChannelID:        message.ChannelID,
+		ConversationID:   message.ConversationID,
+		ConversationName: message.ConversationName,
+		ChatType:         message.ChatType,
+		Direction:        message.Direction,
+		MessageType:      message.MessageType,
+		Sender:           protocol.Actor{ChannelID: message.ChannelID, ID: message.SenderID, Name: message.SenderName},
+		Body:             message.Body,
+		TriggeredPlugin:  message.TriggeredPlugin,
+		Recalled:         message.Recalled,
+		RecalledBy:       message.RecalledBy,
+		RecallReason:     message.RecallReason,
+		Timestamp:        message.Timestamp,
+	}
+	if !message.RecalledAt.IsZero() {
+		recalledAt := message.RecalledAt
+		item.RecalledAt = &recalledAt
+	}
+	if message.SegmentsJSON != "" {
+		var segments []channel.Segment
+		if err := json.Unmarshal([]byte(message.SegmentsJSON), &segments); err == nil {
+			item.Segments = protocol.SegmentsToWire(segments)
+		}
+	}
+	if item.Segments == nil && message.Body != "" {
+		item.Segments = []protocol.Segment{{Type: "text", Text: message.Body}}
+	}
+	if message.MentionsJSON != "" {
+		var mentions []channel.Actor
+		if err := json.Unmarshal([]byte(message.MentionsJSON), &mentions); err == nil {
+			for _, mention := range mentions {
+				channelID := string(mention.ChannelID)
+				if channelID == "" {
+					channelID = message.ChannelID
+				}
+				item.Mentions = append(item.Mentions, protocol.Actor{
+					ChannelID: channelID, ID: mention.ID, Name: mention.Name,
+				})
+			}
+		}
+	}
+	if message.ReplyToID != "" {
+		item.ReplyTo = &protocol.MessageRef{ChannelID: message.ChannelID, ID: message.ReplyToID}
+	}
+	if message.QuoteJSON != "" {
+		var quote channel.Quote
+		if err := json.Unmarshal([]byte(message.QuoteJSON), &quote); err == nil {
+			// Stored quotes already have restore data and inline bytes stripped;
+			// converting through the wire type keeps one shape for plugins.
+			wire := protocol.QuoteToWire(quote)
+			item.Quote = &wire
+		}
+	}
+	if item.Quote == nil && (message.QuoteSender != "" || message.QuoteText != "") {
+		// Rows written before quote_json existed only carry the sender id and
+		// the quoted text. Keep them readable with the old shape.
+		item.Quote = &protocol.Quote{
+			Sender: protocol.Actor{ChannelID: message.ChannelID, ID: message.QuoteSender},
+			Text:   message.QuoteText,
+		}
+	}
+	return item
+}
+
+func (r *Runtime) historyGet(ctx context.Context, pluginID, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		ChannelID string `json:"channelId"`
+		MessageID int64  `json:"messageId"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("history.get: %w", err)
+	}
+	if request.ChannelID == "" || request.MessageID <= 0 {
+		return nil, fmt.Errorf("history.get: channelId and messageId are required")
+	}
+	message, found, err := r.store.MessageByID(ctx, request.MessageID, request.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: message %d", channel.ErrNotFound, request.MessageID)
+	}
+	if dataScope != protocol.ScopeAll {
+		allowed, err := r.store.PluginAccessAllows(ctx, pluginID, message.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: conversation is not in the plugin access list", channel.ErrPermission)
+		}
+	}
+	return json.Marshal(toHistoryMessage(message))
+}
+
+type blobInfo struct {
+	BlobID    string    `json:"blobId"`
+	Name      string    `json:"name,omitempty"`
+	MIME      string    `json:"mime,omitempty"`
+	Size      int64     `json:"size,omitempty"`
+	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+}
+
+func blobInfoFrom(blob channel.Blob) blobInfo {
+	return blobInfo{BlobID: blob.ID, Name: blob.Name, MIME: blob.MIME, Size: blob.Size, ExpiresAt: blob.ExpiresAt}
+}
+
+func (r *Runtime) mediaRead(ctx context.Context, pluginID, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		ChannelID string `json:"channelId"`
+		MessageID int64  `json:"messageId"`
+		BlobID    string `json:"blobId"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("media.read: %w", err)
+	}
+	if r.blobs == nil {
+		return nil, fmt.Errorf("%w: media store is not configured", channel.ErrUnavailable)
+	}
+	if request.BlobID != "" {
+		blob, err := r.blobs.Stat(request.BlobID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"blobs": []blobInfo{blobInfoFrom(blob)}})
+	}
+	if request.MessageID <= 0 || request.ChannelID == "" {
+		return nil, fmt.Errorf("media.read: channelId and messageId or blobId are required")
+	}
+	message, found, err := r.store.MessageByID(ctx, request.MessageID, request.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: message %d", channel.ErrNotFound, request.MessageID)
+	}
+	if dataScope != protocol.ScopeAll {
+		allowed, err := r.store.PluginAccessAllows(ctx, pluginID, message.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: conversation is not in the plugin access list", channel.ErrPermission)
+		}
+	}
+	var segments []channel.Segment
+	if message.SegmentsJSON != "" {
+		_ = json.Unmarshal([]byte(message.SegmentsJSON), &segments)
+	}
+	seen := make(map[string]bool)
+	result := make([]blobInfo, 0, len(segments))
+	for _, segment := range segments {
+		if segment.Media == nil || segment.Media.Source != channel.MediaSourceBlob || segment.Media.BlobID == "" {
+			continue
+		}
+		if seen[segment.Media.BlobID] {
+			continue
+		}
+		seen[segment.Media.BlobID] = true
+		blob, err := r.blobs.Stat(segment.Media.BlobID)
+		if err != nil {
+			continue
+		}
+		result = append(result, blobInfoFrom(blob))
+	}
+	return json.Marshal(map[string]any{"blobs": result})
+}
+
+func (r *Runtime) mediaPut(ctx context.Context, payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		BlobID string `json:"blobId"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("media.put: %w", err)
+	}
+	if request.BlobID == "" {
+		return nil, fmt.Errorf("media.put: blobId is required")
+	}
+	if r.blobs == nil {
+		return nil, fmt.Errorf("%w: media store is not configured", channel.ErrUnavailable)
+	}
+	blob, err := r.blobs.Promote(ctx, request.BlobID)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(blobInfoFrom(blob))
+}
+
+func (r *Runtime) messageSend(ctx context.Context, pluginID, sendScope string, payload json.RawMessage) (json.RawMessage, error) {
+	var wire protocol.Outbound
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		return nil, fmt.Errorf("message.send: %w", err)
+	}
+	outbound, err := protocol.OutboundFromWire(wire)
+	if err != nil {
+		return nil, err
+	}
+	if outbound.Target.ChannelID == "" {
+		return nil, fmt.Errorf("message.send: target.channelId is required")
+	}
+	target := outbound.Target
+	if sendScope != protocol.ScopeAll {
+		if target.ID == "" {
+			return nil, fmt.Errorf("message.send: target.id is required")
+		}
+		allowed, err := r.store.PluginAccessAllows(ctx, pluginID, target.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: target conversation is not in the plugin access list", channel.ErrPermission)
+		}
+	} else {
+		_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.send.cross_scope",
+			fmt.Sprintf("%s/%s", target.ChannelID, target.ID), "scope_all")
+	}
+	unscopeOutbound(outbound.Target.ChannelID, &outbound)
+	receipt, err := r.hub.Send(ctx, outbound.Target.ChannelID, outbound)
+	if err != nil {
+		return nil, err
+	}
+	r.persistReceipt(ctx, target, outbound, receipt)
+	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.send", target.ID, "")
+	return json.Marshal(protocol.ReceiptToWire(receipt))
+}
+
+// messageRecall asks the adapter to withdraw one message the bot sent earlier.
+// Only outbound rows are eligible: the host never lets a plugin recall somebody
+// else's message. Adapter-owned RestoreData is looked up from the stored receipt
+// and passed back unchanged; it is never returned to the plugin.
+func (r *Runtime) messageRecall(ctx context.Context, pluginID, sendScope string, payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		ChannelID string `json:"channelId"`
+		MessageID int64  `json:"messageId"`
+		Reason    string `json:"reason,omitempty"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("message.recall: %w", err)
+	}
+	request.ChannelID = strings.TrimSpace(request.ChannelID)
+	if request.ChannelID == "" || request.MessageID <= 0 {
+		return nil, fmt.Errorf("message.recall: channelId and messageId are required")
+	}
+	message, found, err := r.store.MessageByID(ctx, request.MessageID, request.ChannelID)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, fmt.Errorf("%w: message %d", channel.ErrNotFound, request.MessageID)
+	}
+	if message.Direction != domain.DirectionOutbound {
+		return nil, fmt.Errorf("%w: only outbound messages can be recalled", channel.ErrPermission)
+	}
+	if sendScope != protocol.ScopeAll {
+		allowed, err := r.store.PluginAccessAllows(ctx, pluginID, message.ConversationID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, fmt.Errorf("%w: conversation is not in the plugin access list", channel.ErrPermission)
+		}
+	} else {
+		_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.recall.cross_scope",
+			fmt.Sprintf("%s/%d", request.ChannelID, request.MessageID), "scope_all")
+	}
+	externalID := strings.TrimSpace(message.ExternalID)
+	if externalID == "" {
+		return nil, fmt.Errorf("%w: message %d has no platform identity", channel.ErrUnsupported, request.MessageID)
+	}
+	channelID := channel.ChannelID(request.ChannelID)
+	recall := channel.RecallRequest{
+		Target: channel.Conversation{
+			ChannelID: channelID,
+			ID:        unscopeIdentity(channelID, message.ConversationID),
+			ChatType:  channel.ChatType(message.ChatType),
+			Name:      message.ConversationName,
+		},
+		Message: channel.MessageRef{
+			ChannelID: channelID,
+			ID:        externalID,
+		},
+		Reason: request.Reason,
+	}
+	if json.Valid([]byte(message.RestoreData)) && message.RestoreData != "" {
+		recall.Message.RestoreData = json.RawMessage(message.RestoreData)
+	}
+	err = r.hub.Recall(ctx, channelID, recall)
+	status := "ok"
+	if err != nil {
+		status = "error"
+	}
+	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.recall",
+		fmt.Sprintf("%s/%d", request.ChannelID, request.MessageID), status)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"recalled": true})
+}
+
+// unscopeIdentity is the inverse of the engine's channel scoping: adapters
+// always receive their native conversation id.
+func unscopeIdentity(id channel.ChannelID, identity string) string {
+	prefix := string(id) + "/"
+	if strings.HasPrefix(identity, prefix) {
+		return strings.TrimPrefix(identity, prefix)
+	}
+	return identity
+}
+
+func (r *Runtime) toolsCall(ctx context.Context, pluginID string, payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("tools.call: %w", err)
+	}
+	if strings.TrimSpace(request.Name) == "" {
+		return nil, fmt.Errorf("tools.call: name is required")
+	}
+	if strings.HasPrefix(request.Name, pluginID+".") {
+		return nil, fmt.Errorf("%w: a plugin cannot call its own tool", channel.ErrPermission)
+	}
+	result, err := r.CallTool(ctx, "plugin:"+pluginID, request.Name, request.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"content": result.Content, "structured": result.Structured})
+}
+
+type channelInfo struct {
+	ChannelID string           `json:"channelId"`
+	Account   protocol.Account `json:"account"`
+	State     string           `json:"state,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	Since     time.Time        `json:"since,omitempty"`
+}
+
+func (r *Runtime) channelsList() (json.RawMessage, error) {
+	ids := r.hub.IDs()
+	result := make([]channelInfo, 0, len(ids))
+	for _, id := range ids {
+		info := channelInfo{ChannelID: string(id)}
+		var status channelstatus.Status
+		if r.status != nil {
+			if value, ok := r.status.Get(id); ok {
+				status = value
+			}
+		}
+		account := status.Account
+		if account.ID == "" && r.status != nil {
+			account, _ = r.status.Account(id)
+		}
+		info.Account = protocol.Account{ID: account.ID, Name: account.Name, Online: account.Online}
+		info.State = string(status.State)
+		info.Reason = status.Reason
+		info.Since = status.Since
+		result = append(result, info)
+	}
+	return json.Marshal(map[string]any{"channels": result})
+}
+
+func (r *Runtime) capabilitiesGet(payload json.RawMessage) (json.RawMessage, error) {
+	var request struct {
+		ChannelID string `json:"channelId"`
+	}
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, fmt.Errorf("capabilities.get: %w", err)
+	}
+	if request.ChannelID == "" {
+		return nil, fmt.Errorf("capabilities.get: channelId is required")
+	}
+	sender, ok := r.hub.Lookup(channel.ChannelID(request.ChannelID))
+	if !ok {
+		return nil, fmt.Errorf("%w: channel %q", channel.ErrNotFound, request.ChannelID)
+	}
+	return json.Marshal(protocol.CapabilitiesFromChannel(sender.Capabilities()))
+}
+
+func inScope(channelID, identity string) bool {
+	return identity == channelID || strings.HasPrefix(identity, channelID+"/")
+}
+
+func nonEmptyText(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}

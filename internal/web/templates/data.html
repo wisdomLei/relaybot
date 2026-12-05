@@ -44,6 +44,14 @@
         <button class="primary" type="button" data-sql-run>执行</button>
         <span class="sql-hint">Ctrl + Enter 执行 · 只读连接 · 最多返回 500 行</span>
       </div>
+      {{if .DataPresets}}
+      <div class="sql-presets">
+        <span class="sql-preset-label">常用查询</span>
+        {{range .DataPresets}}
+        <button class="sm" type="button" data-sql-preset="{{.SQL}}">{{.Label}}</button>
+        {{end}}
+      </div>
+      {{end}}
     </div>
 
     <div class="card" data-result-card>

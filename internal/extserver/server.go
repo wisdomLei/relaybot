@@ -7,6 +7,7 @@
 package extserver
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -70,8 +71,30 @@ type Config struct {
 	// when a session ends; it receives the Sender rather than only the id so a
 	// stale session can never remove the replacement that took over the channel.
 	// Both run outside the server lock.
-	OnChannel        func(channelhub.Sender)
+	OnChannel        func(channelhub.Sender, channel.Account)
 	OnChannelRemoved func(channelhub.Sender)
+
+	// AcceptPlugin runs before a plugin session is installed. It lets the
+	// runtime reject a conflicting trigger with a 409 instead of accepting a
+	// session that can never be dispatched.
+	AcceptPlugin func(protocol.Manifest) error
+
+	// AcceptPluginStart runs only when a plugin registers with a runner start
+	// token. It reconciles the runtime manifest with the installed package so a
+	// replaced binary cannot register a different version, permissions or tools
+	// than the administrator approved. Bootstrap-token registrations skip it.
+	AcceptPluginStart func(protocol.Manifest) error
+
+	// OnPlugin is called after a plugin session is installed and after any
+	// replaced session has closed. OnPluginRemoved is called when a session
+	// ends; the receiver must compare session identity so a replaced session
+	// cannot unregister its live replacement.
+	OnPlugin        func(PluginSession)
+	OnPluginRemoved func(PluginSession)
+
+	// Calls implements the host services whitelist. It runs outside the server
+	// lock. A nil handler makes /calls answer 503.
+	Calls func(ctx context.Context, session PluginSession, capability string, payload json.RawMessage) (json.RawMessage, error)
 }
 
 type Server struct {
@@ -84,6 +107,9 @@ type Server struct {
 	sessions  map[string]*Session
 	byAdapter map[string]*Session
 	dedupe    map[string]time.Time
+	// startTokens are short-lived registration credentials issued for one
+	// runner-started plugin. They are independent of the bootstrap token.
+	startTokens map[string]startToken
 
 	stop      chan struct{}
 	closeOnce sync.Once
@@ -164,6 +190,7 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("GET /v1/sessions/{id}/commands", s.handleCommands)
 	mux.HandleFunc("POST /v1/sessions/{id}/results", s.handleResult)
 	mux.HandleFunc("POST /v1/sessions/{id}/events", s.handleEvents)
+	mux.HandleFunc("POST /v1/sessions/{id}/calls", s.handleCall)
 	mux.HandleFunc("POST /v1/sessions/{id}/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.handleUnregister)
 	mux.HandleFunc("POST /v1/sessions/{id}/blobs", s.handleUploadBlob)
@@ -181,10 +208,6 @@ func (s *Server) Limits() protocol.Limits {
 }
 
 func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Request) {
-	if !s.bootstrapAuthorized(request) {
-		writeError(writer, http.StatusUnauthorized, "invalid bootstrap token")
-		return
-	}
 	if err := s.checkRemote(request); err != nil {
 		writeError(writer, http.StatusForbidden, err.Error())
 		return
@@ -213,6 +236,32 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 
+	token, hasToken := bearerToken(request)
+	if !hasToken {
+		writeError(writer, http.StatusUnauthorized, "invalid bootstrap token")
+		return
+	}
+	bootstrap := constantTimeEqual(token, s.cfg.BootstrapToken)
+	startToken := manifest.Kind == protocol.KindPlugin && s.validStartToken(token, manifest.ID)
+	if !bootstrap && !startToken {
+		writeError(writer, http.StatusUnauthorized, "invalid bootstrap token")
+		return
+	}
+
+	if startToken && s.cfg.AcceptPluginStart != nil {
+		if err := s.cfg.AcceptPluginStart(manifest); err != nil {
+			writeError(writer, http.StatusConflict, err.Error())
+			return
+		}
+	}
+
+	if manifest.Kind == protocol.KindPlugin && s.cfg.AcceptPlugin != nil {
+		if err := s.cfg.AcceptPlugin(manifest); err != nil {
+			writeError(writer, http.StatusConflict, err.Error())
+			return
+		}
+	}
+
 	session, replaced := s.installSession(manifest, remoteHost(request.RemoteAddr))
 	response := protocol.RegisterResponse{
 		Protocol:         protocol.Version,
@@ -221,12 +270,18 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		HeartbeatSeconds: int(s.cfg.Heartbeat / time.Second),
 		Limits:           s.Limits(),
 	}
+	if !bootstrap {
+		s.consumeStartToken(token)
+	}
 	if replaced != nil {
 		// The old session's channels disappear before the new ones appear, so a
 		// host-side hub never sees two owners for one ChannelID.
 		replaced.close()
 	}
 	s.notifyChannels(session)
+	if session.manifest.Kind == protocol.KindPlugin && s.cfg.OnPlugin != nil {
+		s.cfg.OnPlugin(session)
+	}
 	s.logger.Info("extension registered",
 		"session", session.id, "extension", manifest.ID, "kind", string(manifest.Kind),
 		"channels", len(session.senders), "replaced", replaced != nil)
@@ -250,6 +305,11 @@ func (s *Server) handleCommands(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	defer session.releaseStream()
+	// The client holds exactly one long-lived stream for its lifetime. When the
+	// stream ends the process has exited or can no longer reach the host;
+	// waiting for the heartbeat timeout would keep a stopped plugin listed as
+	// online for up to 45 seconds.
+	defer session.close()
 
 	writer.Header().Set("Content-Type", "text/event-stream")
 	writer.Header().Set("Cache-Control", "no-cache")
@@ -295,7 +355,8 @@ func (s *Server) handleResult(writer http.ResponseWriter, request *http.Request)
 		writeError(writer, http.StatusBadRequest, "result is not valid JSON: "+err.Error())
 		return
 	}
-	if frame.Type != protocol.FrameResult {
+	if frame.Type != protocol.FrameResult && frame.Type != protocol.FrameToolResult &&
+		frame.Type != protocol.FrameLoginQR && frame.Type != protocol.FrameLoginStatus {
 		writeError(writer, http.StatusBadRequest, "expected a result frame")
 		return
 	}
@@ -364,6 +425,45 @@ func (s *Server) handleEvents(writer http.ResponseWriter, request *http.Request)
 		}
 	}
 	writer.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Server) handleCall(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
+		return
+	}
+	if session.manifest.Kind != protocol.KindPlugin {
+		writeError(writer, http.StatusForbidden, "only plugin sessions may call host services")
+		return
+	}
+	if s.cfg.Calls == nil {
+		writeError(writer, http.StatusServiceUnavailable, "host services are not ready")
+		return
+	}
+	body, err := readLimited(request.Body, resultBodyLimit)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	var call protocol.Call
+	if err := json.Unmarshal(body, &call); err != nil {
+		writeError(writer, http.StatusBadRequest, "call is not valid JSON: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(call.Capability) == "" {
+		writeError(writer, http.StatusBadRequest, "capability is required")
+		return
+	}
+	payload, err := s.cfg.Calls(request.Context(), session, call.Capability, call.Payload)
+	writer.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		_ = json.NewEncoder(writer).Encode(protocol.CallResponse{OK: false, Error: protocol.FromError(err)})
+		return
+	}
+	if payload == nil {
+		payload = json.RawMessage(`{}`)
+	}
+	_ = json.NewEncoder(writer).Encode(protocol.CallResponse{OK: true, Payload: payload})
 }
 
 func (s *Server) handleHeartbeat(writer http.ResponseWriter, request *http.Request) {
@@ -554,7 +654,7 @@ func (s *Server) notifyChannels(session *Session) {
 		return
 	}
 	for _, sender := range session.senderList() {
-		s.cfg.OnChannel(sender)
+		s.cfg.OnChannel(sender, session.accounts[sender.ID()])
 	}
 }
 

@@ -285,6 +285,34 @@ func TestEventsAreDeliveredAndDeduplicated(t *testing.T) {
 	}
 }
 
+func TestAdapterMaySubmitDeclaredRecallEvent(t *testing.T) {
+	f := newFixture(t, time.Second)
+	manifest := testManifest("wechat", "wechat:default")
+	manifest.Events = append(manifest.Events, string(channel.EventMessageRecalled))
+	session := f.register(t, manifest)
+	event := channel.Event{
+		ID:         "recall_1",
+		ChannelID:  "wechat:default",
+		Type:       channel.EventMessageRecalled,
+		OccurredAt: time.Now(),
+		Conversation: channel.Conversation{
+			ChannelID: "wechat:default", ID: "room@chatroom", ChatType: channel.ChatGroup,
+		},
+		Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_operator"},
+		Recall: &channel.RecallNotice{
+			Message: channel.MessageRef{ChannelID: "wechat:default", ID: "m1"},
+		},
+	}
+	if err := session.SubmitEvents(context.Background(), []channel.Event{event}); err != nil {
+		t.Fatal(err)
+	}
+	events := f.sink.snapshot()
+	if len(events) != 1 || events[0].Type != channel.EventMessageRecalled ||
+		events[0].Recall == nil || events[0].Recall.Message.ID != "m1" {
+		t.Fatalf("recall events = %+v", events)
+	}
+}
+
 func TestBlobUploadDownload(t *testing.T) {
 	f := newFixture(t, time.Second)
 	session := f.register(t, testManifest("wechat", "wechat:default"))
@@ -393,7 +421,7 @@ func TestChannelsFollowHubRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	f := newFixtureWith(t, time.Second, func(cfg *Config) {
-		cfg.OnChannel = func(sender channelhub.Sender) { _ = hub.Register(sender) }
+		cfg.OnChannel = func(sender channelhub.Sender, _ channel.Account) { _ = hub.Register(sender) }
 		cfg.OnChannelRemoved = hub.Unregister
 	})
 	f.register(t, testManifest("wechat", "wechat:default"))

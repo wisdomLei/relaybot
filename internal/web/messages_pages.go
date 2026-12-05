@@ -2,11 +2,11 @@ package web
 
 import (
 	"net/http"
+	"relaybot/internal/domain"
+	"relaybot/internal/store"
 	"strconv"
 	"strings"
 	"time"
-	"relaybot/internal/domain"
-	"relaybot/internal/store"
 )
 
 type messageOption struct {
@@ -40,7 +40,9 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, session 
 	if !filter.To.IsZero() {
 		data.MessageTo = filter.To.Add(-24 * time.Hour).Local().Format("2006-01-02")
 	}
-	data.MessageFiltered = filter.ConversationID != "" || filter.SenderID != "" || filter.Query != ""
+	data.MessageFiltered = filter.ChannelID != "" || filter.ConversationID != "" ||
+		filter.SenderID != "" || filter.Query != ""
+	data.ChannelOptions = s.channelOptions()
 	total, err := s.store.CountMessages(r.Context(), filter)
 	if err != nil {
 		data.Error = s.publicError(err)
@@ -59,6 +61,12 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, session 
 		data.Error = s.publicError(err)
 	}
 	data.Messages = messages
+	// Media is parsed once here rather than in the template: an unparsable
+	// SegmentsJSON must skip that row's media, never break the page.
+	data.MessageMedia = make([][]mediaView, len(messages))
+	for index := range messages {
+		data.MessageMedia[index] = messageMedia(messages[index].SegmentsJSON)
+	}
 	if conversations, err := s.store.MessageConversationOptions(r.Context(), 500); err == nil {
 		for _, item := range conversations {
 			title := item.Name
@@ -112,6 +120,7 @@ func (s *Server) handleMessagesExport(w http.ResponseWriter, r *http.Request, se
 func messageFilter(r *http.Request) domain.MessageFilter {
 	query := r.URL.Query()
 	filter := domain.MessageFilter{
+		ChannelID:      strings.TrimSpace(query.Get("channel")),
 		ConversationID: strings.TrimSpace(query.Get("conversation")),
 		SenderID:       strings.TrimSpace(query.Get("sender")),
 		Query:          strings.TrimSpace(query.Get("q")),

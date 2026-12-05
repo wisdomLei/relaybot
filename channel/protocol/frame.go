@@ -13,13 +13,38 @@ import (
 type FrameType string
 
 const (
-	FrameSend     FrameType = "send"
-	FrameRecall   FrameType = "recall"
-	FrameManage   FrameType = "manage"
-	FrameConfig   FrameType = "config"
-	FrameInvoke   FrameType = "invoke"
-	FrameShutdown FrameType = "shutdown"
-	FrameResult   FrameType = "result"
+	FrameSend       FrameType = "send"
+	FrameRecall     FrameType = "recall"
+	FrameManage     FrameType = "manage"
+	FrameConfig     FrameType = "config"
+	FrameInvoke     FrameType = "invoke"
+	FrameToolCall   FrameType = "tool.call"
+	FrameToolResult FrameType = "tool.result"
+	FrameShutdown   FrameType = "shutdown"
+	FrameResult     FrameType = "result"
+
+	// Login frames. The host renders the unified login entry and forwards
+	// input; the adapter owns the login session and answers with login.qr or
+	// login.status as the result of the command it received.
+	FrameLoginStart  FrameType = "login.start"
+	FrameLoginSubmit FrameType = "login.submit"
+	FrameLoginCancel FrameType = "login.cancel"
+	FrameLoginQR     FrameType = "login.qr"
+	FrameLoginStatus FrameType = "login.status"
+)
+
+// Login methods an adapter may declare in channels[].login.methods.
+const (
+	LoginMethodQR       = "qr"
+	LoginMethodPassword = "password"
+)
+
+// Login states reported by an adapter in a login.status result.
+const (
+	LoginWaiting = "waiting"
+	LoginScanned = "scanned"
+	LoginSuccess = "success"
+	LoginFailed  = "failed"
 )
 
 // Frame is the envelope exchanged over the command stream (host to extension)
@@ -46,17 +71,136 @@ type ManageCommand struct {
 	Request   ManageRequest `json:"request"`
 }
 
+// LoginStartCommand asks an adapter to begin a QR login for one channel.
+type LoginStartCommand struct {
+	ChannelID string `json:"channelId"`
+	// Refresh is true when the host only wants the current state of a flow
+	// that is already running. An adapter must keep the QR code it already
+	// issued and answer with login.status instead of starting over.
+	Refresh bool `json:"refresh,omitempty"`
+}
+
+// LoginSubmitCommand forwards account credentials to the adapter. The host
+// keeps them in memory for the duration of the call only: it never stores,
+// logs or audits the password.
+type LoginSubmitCommand struct {
+	ChannelID string `json:"channelId"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+}
+
+// String redacts the password so an accidental %v or %s in a log line cannot
+// leak the credential. The JSON encoding is unaffected.
+func (c LoginSubmitCommand) String() string {
+	return fmt.Sprintf("{channelId:%s username:%s password:[redacted]}", c.ChannelID, c.Username)
+}
+
+// LoginCancelCommand asks the adapter to abandon the running login flow.
+type LoginCancelCommand struct {
+	ChannelID string `json:"channelId"`
+}
+
+// LoginQR is the adapter's answer to login.start when it has a QR code to
+// display. DataURL is an image data URL the panel renders directly; it is never
+// written to disk by the host.
+type LoginQR struct {
+	ChannelID string    `json:"channelId"`
+	DataURL   string    `json:"dataUrl"`
+	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+	// Status is optional and defaults to waiting.
+	Status string `json:"status,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// LoginStatus is the adapter's answer when there is no QR code to show, or
+// when a submitted credential or a cancel changed the flow state.
+type LoginStatus struct {
+	ChannelID string `json:"channelId"`
+	Status    string `json:"status"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// LoginAnswer is the decoded form of a login.qr or login.status result frame.
+// Exactly one field is set.
+type LoginAnswer struct {
+	QR     *LoginQR
+	Status *LoginStatus
+}
+
 // ConfigCommand pushes the current settings to the extension.
 type ConfigCommand struct {
 	Settings json.RawMessage `json:"settings"`
 }
 
-// InvokeCommand asks a plugin to handle one invocation. Method selects the
-// payload shape; plugin-specific payloads are defined by the plugin ABI that
-// replaces the current SDK.
-type InvokeCommand struct {
-	Method  string          `json:"method"`
+// InvocationKind tells a plugin which dispatch path delivered the invocation.
+type InvocationKind string
+
+const (
+	InvokeTrigger  InvocationKind = "trigger"
+	InvokeObserver InvocationKind = "observer"
+	// InvokeRecall is a notification-only delivery for a plugin that subscribed
+	// to message.recalled. There is no trigger and no reply.
+	InvokeRecall InvocationKind = "recall"
+)
+
+// Invocation is the dispatch view a plugin receives. It already has the wake
+// mention stripped, identities are channel-scoped, and media inside Segments is
+// a blob placeholder. Quote is complete: plugins must not be given a trimmed
+// quote.
+type Invocation struct {
+	Kind         InvocationKind `json:"kind"`
+	ChannelID    string         `json:"channelId"`
+	Conversation Conversation   `json:"conversation"`
+	Message      MessageRef     `json:"message"`
+	// MessageID is the host row id, usable with history.get and media.read.
+	MessageID       int64     `json:"messageId,omitempty"`
+	Sender          Actor     `json:"sender"`
+	Body            string    `json:"body"`
+	Segments        []Segment `json:"segments,omitempty"`
+	Mentions        []Actor   `json:"mentions,omitempty"`
+	Quote           *Quote    `json:"quote,omitempty"`
+	Trigger         string    `json:"trigger,omitempty"`
+	Args            string    `json:"args,omitempty"`
+	TriggeredPlugin string    `json:"triggeredPlugin,omitempty"`
+	WakeReason      string    `json:"wakeReason,omitempty"`
+	ReceivedAt      time.Time `json:"receivedAt"`
+	// Recall is set for InvokeRecall. Message and MessageID identify the
+	// withdrawn message; Body and Segments are deliberately empty.
+	Recall *RecallNotice `json:"recall,omitempty"`
+}
+
+// InvocationResult is a plugin's optional direct reply. The host still validates
+// it against the channel capability matrix before sending. Target may be empty,
+// in which case the host replies to the invocation conversation.
+type InvocationResult struct {
+	Reply *Outbound       `json:"reply,omitempty"`
+	Data  json.RawMessage `json:"data,omitempty"`
+}
+
+// ToolCallCommand asks a plugin to run one of its declared tools.
+type ToolCallCommand struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
+// ToolResult is a plugin tool outcome. Content uses the unified segment shape;
+// Structured is arbitrary JSON the host does not interpret.
+type ToolResult struct {
+	Content    []Segment       `json:"content,omitempty"`
+	Structured json.RawMessage `json:"structured,omitempty"`
+}
+
+// Call is a plugin request for one host service.
+type Call struct {
+	Capability string          `json:"capability"`
+	Payload    json.RawMessage `json:"payload,omitempty"`
+}
+
+// CallResponse is the synchronous answer to a host service call.
+type CallResponse struct {
+	OK      bool            `json:"ok"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	Error   *Error          `json:"error,omitempty"`
 }
 
 // ShutdownCommand asks the extension to stop. The host still supervises the
@@ -70,6 +214,16 @@ type ResultPayload struct {
 	Receipt *Receipt        `json:"receipt,omitempty"`
 	Manage  *ManageResult   `json:"manage,omitempty"`
 	Data    json.RawMessage `json:"data,omitempty"`
+	// QR and Status are a login command's answer. They use the documented
+	// login.qr / login.status shapes; the host decodes them by frame type.
+	QR     *LoginQR     `json:"qr,omitempty"`
+	Status *LoginStatus `json:"status,omitempty"`
+	// Reply is a plugin's optional direct reply to an invoke frame.
+	Reply *Outbound `json:"reply,omitempty"`
+	// Content and Structured are a plugin tool result. They use the documented
+	// top-level tool.result shape so the host decodes the same struct.
+	Content    []Segment       `json:"content,omitempty"`
+	Structured json.RawMessage `json:"structured,omitempty"`
 }
 
 // Code is a stable machine-readable error category.
@@ -77,6 +231,7 @@ type Code string
 
 const (
 	CodeUnsupported    Code = "unsupported"
+	CodeInvalid        Code = "invalid"
 	CodePermission     Code = "permission"
 	CodeNotFound       Code = "not_found"
 	CodeExpired        Code = "expired"
@@ -111,6 +266,8 @@ func CodeForError(err error) Code {
 		return ""
 	case errors.Is(err, channel.ErrUnsupported):
 		return CodeUnsupported
+	case errors.Is(err, channel.ErrInvalid):
+		return CodeInvalid
 	case errors.Is(err, channel.ErrPermission):
 		return CodePermission
 	case errors.Is(err, channel.ErrNotFound):
@@ -144,6 +301,7 @@ func (e *Error) AsError() error {
 	}
 	sentinel := map[Code]error{
 		CodeUnsupported:    channel.ErrUnsupported,
+		CodeInvalid:        channel.ErrInvalid,
 		CodePermission:     channel.ErrPermission,
 		CodeNotFound:       channel.ErrNotFound,
 		CodeExpired:        channel.ErrExpired,
@@ -195,9 +353,96 @@ func NewManageFrame(commandID, channelID string, request channel.ManageRequest) 
 	})
 }
 
+// NewInvokeFrame builds a dispatch view frame for a plugin.
+func NewInvokeFrame(commandID string, invocation Invocation) (Frame, error) {
+	return newCommandFrame(FrameInvoke, commandID, invocation)
+}
+
+// NewToolCallFrame builds a tool invocation frame for a plugin.
+func NewToolCallFrame(commandID, name string, arguments json.RawMessage) (Frame, error) {
+	return newCommandFrame(FrameToolCall, commandID, ToolCallCommand{
+		Name:      name,
+		Arguments: arguments,
+	})
+}
+
+// NewToolResultFrame builds a successful tool result frame. Plugin processes
+// return this shape through POST /results.
+func NewToolResultFrame(commandID string, result ToolResult) (Frame, error) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return Frame{}, fmt.Errorf("protocol: encode tool result: %w", err)
+	}
+	ok := true
+	return Frame{
+		Version: FrameVersion,
+		Type:    FrameToolResult,
+		ID:      commandID,
+		TS:      time.Now().UTC(),
+		Payload: raw,
+		OK:      &ok,
+	}, nil
+}
+
 // NewConfigFrame builds a settings push frame.
 func NewConfigFrame(commandID string, settings json.RawMessage) (Frame, error) {
 	return newCommandFrame(FrameConfig, commandID, ConfigCommand{Settings: settings})
+}
+
+// NewLoginStartFrame builds a login.start command for one channel.
+func NewLoginStartFrame(commandID, channelID string, refresh bool) (Frame, error) {
+	return newCommandFrame(FrameLoginStart, commandID, LoginStartCommand{
+		ChannelID: channelID, Refresh: refresh,
+	})
+}
+
+// NewLoginSubmitFrame builds a login.submit command. The payload carries the
+// password in clear text, so callers must never log the frame itself.
+func NewLoginSubmitFrame(commandID, channelID, username, password string) (Frame, error) {
+	return newCommandFrame(FrameLoginSubmit, commandID, LoginSubmitCommand{
+		ChannelID: channelID, Username: username, Password: password,
+	})
+}
+
+// NewLoginCancelFrame builds a login.cancel command for one channel.
+func NewLoginCancelFrame(commandID, channelID string) (Frame, error) {
+	return newCommandFrame(FrameLoginCancel, commandID, LoginCancelCommand{ChannelID: channelID})
+}
+
+// NewLoginQRResultFrame builds the login.qr result frame an adapter posts back
+// for a login.start command.
+func NewLoginQRResultFrame(commandID string, qr LoginQR) (Frame, error) {
+	raw, err := json.Marshal(qr)
+	if err != nil {
+		return Frame{}, fmt.Errorf("protocol: encode login qr: %w", err)
+	}
+	ok := true
+	return Frame{
+		Version: FrameVersion,
+		Type:    FrameLoginQR,
+		ID:      commandID,
+		TS:      time.Now().UTC(),
+		Payload: raw,
+		OK:      &ok,
+	}, nil
+}
+
+// NewLoginStatusResultFrame builds the login.status result frame an adapter
+// posts back for any login command.
+func NewLoginStatusResultFrame(commandID string, status LoginStatus) (Frame, error) {
+	raw, err := json.Marshal(status)
+	if err != nil {
+		return Frame{}, fmt.Errorf("protocol: encode login status: %w", err)
+	}
+	ok := true
+	return Frame{
+		Version: FrameVersion,
+		Type:    FrameLoginStatus,
+		ID:      commandID,
+		TS:      time.Now().UTC(),
+		Payload: raw,
+		OK:      &ok,
+	}, nil
 }
 
 // NewShutdownFrame builds a shutdown frame.
@@ -248,16 +493,48 @@ func (f Frame) DecodePayload(target any) error {
 
 // Succeeded reports whether a result frame indicates success.
 func (f Frame) Succeeded() bool {
-	return f.Type == FrameResult && f.OK != nil && *f.OK
+	return isResultFrame(f.Type) && f.OK != nil && *f.OK
 }
 
 // ResultError returns the wire error of a failed result frame, or nil.
 func (f Frame) ResultError() error {
-	if f.Type != FrameResult || (f.OK != nil && *f.OK) {
+	if !isResultFrame(f.Type) || (f.OK != nil && *f.OK) {
 		return nil
 	}
 	if f.Error != nil {
 		return f.Error.AsError()
 	}
 	return errors.New("protocol: result failed without an error")
+}
+
+// isResultFrame accepts the generic result, a tool result and the two login
+// answers, which are all the same envelope with a more specific type.
+func isResultFrame(frameType FrameType) bool {
+	switch frameType {
+	case FrameResult, FrameToolResult, FrameLoginQR, FrameLoginStatus:
+		return true
+	}
+	return false
+}
+
+// DecodeLoginAnswer decodes a login.qr or login.status result frame. A frame of
+// any other type is rejected so an adapter cannot smuggle a login answer into
+// an unrelated command.
+func (f Frame) DecodeLoginAnswer() (LoginAnswer, error) {
+	switch f.Type {
+	case FrameLoginQR:
+		var qr LoginQR
+		if err := f.DecodePayload(&qr); err != nil {
+			return LoginAnswer{}, err
+		}
+		return LoginAnswer{QR: &qr}, nil
+	case FrameLoginStatus:
+		var status LoginStatus
+		if err := f.DecodePayload(&status); err != nil {
+			return LoginAnswer{}, err
+		}
+		return LoginAnswer{Status: &status}, nil
+	default:
+		return LoginAnswer{}, fmt.Errorf("protocol: frame %q is not a login answer", f.Type)
+	}
 }

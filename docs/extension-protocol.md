@@ -11,8 +11,10 @@
 > 编排都不属于本协议。
 >
 > 统一模型里的能力矩阵、分段、媒体来源、透传和账户状态见
-> `docs/unified-model.md`；本文只描述它们如何上线。插件分“会话插件”和
-> “MCP 工具插件”两类，边界和注册方式见 `docs/plugin-contract.md`。
+> `docs/unified-model.md`；宿主的唤醒、触发、观察者和宿主服务见
+> `docs/host-architecture.md`；插件侧契约见 `docs/plugin-contract.md`。
+>
+> v1 只有一种插件：通过本协议注册的会话插件。
 
 ## 1. 设计原则
 
@@ -38,11 +40,16 @@
 ```
 
 一个扩展进程可以承载多个渠道实例（例如两个微信账号），也可以只承载一个。
-插件同理，只是帧类型不同。
+会话插件复用同一套注册与会话机制，帧类型和宿主路由见第 7 节。
 
 ## 3. 注册
 
 `POST /v1/register`，请求头 `Authorization: Bearer <bootstrap-token>`。
+
+插件还接受由宿主签发的**插件启动令牌**：`relaybot-plugin-runner` 启动已安装插件时
+注入 `RELAYBOT_BOOTSTRAP_TOKEN`，该令牌短期有效、绑定插件 `id`、只能成功注册一次。
+用启动令牌注册时，清单 `id` 必须与令牌绑定的一致；用普通引导令牌注册的插件仍按
+原有流程处理。两种令牌都只在注册请求里使用，注册成功后换发 session token。
 
 ```json
 {
@@ -53,9 +60,17 @@
   "displayName": "微信",
   "executableHash": "sha256:…",
   "channels": [
-    { "id": "wechat:default", "name": "微信（默认账号）" }
+    {
+      "id": "wechat:default",
+      "name": "微信（默认账号）",
+      "account": { "id": "wxid_bot", "name": "机器人" },
+      "login": { "methods": ["qr", "password"] }
+    }
   ],
-  "events": ["message.created", "message.recalled", "account.status"],
+  "services": [
+    { "id": "diag", "title": "适配器诊断", "url": "http://127.0.0.1:7801/" }
+  ],
+  "events": ["message.created", "account.status"],
   "capabilities": {
     "send": {
       "text":    { "support": "supported" },
@@ -128,7 +143,15 @@
   旧会话立即作废（进程重启的正常路径）。
 - `executableHash` 仅在本机启动的扩展上强制校验；远端注册由管理员开启并
   绑定来源 IP。
-- 清单里的 URL 不再出现。宿主不再保存“适配器的 SSE 地址/发送地址”。
+- adapter 的每个渠道必须带 `account { id, name }`。`id` 是机器人平台账号，
+  `name` 可空；后续可以通过 `account.status` 更新名称和在线状态。宿主用这个
+  ID 判断句首 @ 和引用机器人。
+- 清单里不出现传输地址；宿主不保存“适配器的 SSE 地址/发送地址”。
+- `channels[].login.methods` 声明该渠道支持的登录方式，v1 只接受 `qr` 和
+  `password`。宿主只渲染统一入口并转发，登录会话仍由适配器自己持有。
+- `services[]` 是扩展进程自己提供的外部页面，字段为 `id`、`title`、`url`。
+  远端只接受 `https`，回环地址允许 `http`；URL 不得带账号密码。宿主只在新标签页
+  打开链接，不嵌入、不代理。
 
 ## 4. 会话与传输
 
@@ -137,9 +160,10 @@
 
 | 方法 | 路径 | 方向 | 用途 |
 |---|---|---|---|
-| GET | `/v1/sessions/{id}/commands` | 宿主 → 扩展 | SSE，下发 send / recall / manage / config / shutdown |
-| POST | `/v1/sessions/{id}/results` | 扩展 → 宿主 | 命令执行结果（按 `commandId` 关联） |
+| GET | `/v1/sessions/{id}/commands` | 宿主 → 扩展 | SSE，下发 send / recall / manage / invoke / tool.call / config / shutdown |
+| POST | `/v1/sessions/{id}/results` | 扩展 → 宿主 | 命令、调用、工具执行结果（按 `id` 关联） |
 | POST | `/v1/sessions/{id}/events` | 扩展 → 宿主 | 入站事件批量提交 |
+| POST | `/v1/sessions/{id}/calls` | 扩展 → 宿主 | 调用宿主服务（history / media / message / tools / channels） |
 | POST | `/v1/sessions/{id}/blobs` | 扩展 → 宿主 | 上传原始媒体文件，返回 `blobId` |
 | GET | `/v1/sessions/{id}/blobs/{blobId}` | 扩展 → 宿主 | 下载宿主提供的原始媒体文件 |
 | POST | `/v1/sessions/{id}/heartbeat` | 扩展 → 宿主 | 心跳；失联超过 3 个周期即回收会话 |
@@ -194,6 +218,88 @@
 `unsupported`、`permission`、`not_found`、`expired`、`rate_limited`、
 `unavailable`、`outcome_unknown`。
 
+### 登录命令
+
+适配器在 `channels[].login.methods` 里声明该渠道支持的登录方式（`qr`、
+`password`）。宿主只渲染统一入口并把输入转发给适配器：登录会话、二维码生成、
+凭据校验都在适配器进程内，宿主不持有平台会话，也不保存二维码和凭据。渠道没有
+声明 `login.methods` 时，面板不显示登录入口。
+
+三个命令帧走与 `send` / `manage` 相同的请求/结果机制：宿主在已有的 SSE 命令流
+上下发，适配器用 `POST /v1/sessions/{id}/results` 按 `id` 关联回结果。
+
+| 命令 | 方向 | 用途 |
+|---|---|---|
+| `login.start` | 宿主 → 适配器 | 开始扫码登录（或查询进行中的流程） |
+| `login.submit` | 宿主 → 适配器 | 提交账号密码 |
+| `login.cancel` | 宿主 → 适配器 | 取消当前登录 |
+| `login.qr` | 适配器 → 宿主 | `login.start` 的结果：二维码 data URL + 过期时间 |
+| `login.status` | 适配器 → 宿主 | 任意登录命令的结果：`waiting` / `scanned` / `success` / `failed` + `reason` |
+
+所有登录帧的 payload 都必须带 `channelId`，因为登录的是某个渠道。宿主校验回包
+里的 `channelId` 与命令一致，不一致的回包按 `unsupported` 处理。
+
+`login.start`：
+
+```json
+{ "v": 1, "type": "login.start", "id": "login_01J…", "ts": "2026-12-04T12:00:00Z",
+  "payload": { "channelId": "wechat:default", "refresh": false } }
+```
+
+- `refresh` 为 `true` 时宿主只是查询进行中的流程（面板每 3 秒最多查一次）。
+  适配器必须保持已下发的二维码不变，用 `login.status` 回当前状态；不要重新
+  发起登录，也不要重复生成二维码。
+
+`login.submit`：
+
+```json
+{ "v": 1, "type": "login.submit", "id": "login_01J…", "ts": "2026-12-04T12:00:10Z",
+  "payload": { "channelId": "wechat:default", "username": "wxid_a", "password": "…" } }
+```
+
+- 密码在 payload 里是明文。宿主不落库、不写日志（只记渠道 ID 和用户名）、
+  不写审计详情；适配器同样不得把密码写进自己的日志。
+- 适配器处理完必须清掉自己缓存的凭据。
+
+`login.cancel`：
+
+```json
+{ "v": 1, "type": "login.cancel", "id": "login_01J…", "ts": "2026-12-04T12:00:20Z",
+  "payload": { "channelId": "wechat:default" } }
+```
+
+适配器回 `login.qr`（`login.start` 有二维码可展示时）：
+
+```json
+{ "v": 1, "type": "login.qr", "id": "login_01J…", "ok": true,
+  "payload": {
+    "channelId": "wechat:default",
+    "dataUrl": "data:image/png;base64,…",
+    "expiresAt": "2026-12-04T12:02:00Z",
+    "status": "waiting"
+  } }
+```
+
+- `dataUrl` 必须是图片 data URL（`data:image/…`）；宿主直接用 `<img>` 展示，
+  不落盘、不写审计。二维码过期后由适配器换一张新的并再回一个 `login.qr`。
+- `expiresAt` 可空；非空时面板显示倒计时，过期后二维码不再展示。
+- `status` 可空，缺省按 `waiting`。
+
+适配器回 `login.status`（没有二维码、凭据被接受/拒绝、取消之后）：
+
+```json
+{ "v": 1, "type": "login.status", "id": "login_01J…", "ok": true,
+  "payload": { "channelId": "wechat:default", "status": "failed", "reason": "凭据错误" } }
+```
+
+- `status` 只接受 `waiting`、`scanned`、`success`、`failed`。
+- 适配器不支持某个登录命令时，用普通的失败结果帧回答
+  （`{"ok": false, "error": {"code": "unsupported"}}`），宿主会把它显示为错误。
+- 登录成功后适配器必须照常上报 `account.status`，宿主以它为准刷新渠道状态；
+  宿主自己不判断登录结果。
+- 宿主只把二维码和流程状态放在内存里（带过期时间），重启后丢失是正常的；
+  适配器应当在 `refresh: true` 时能重新给出当前状态。
+
 ## 5. 数据映射
 
 字段名使用 `camelCase`；时间用 RFC 3339（纳秒精度可选）；`restoreData` 是任意
@@ -220,8 +326,11 @@ JSON 值，宿主只存储和回传，不解释。完整字段、能力校验和
           { "type": "image", "media": { "source": "blob", "blobId": "blob_…", "mime": "image/png", "size": 204800 } }
         ],
         "mentions": [ { "channelId": "wechat:default", "id": "…", "name": "…" } ],
-        "mentionedBot": true,
-        "quotedBot": false,
+        "quote": {
+          "ref": { "channelId": "wechat:default", "id": "…" },
+          "sender": { "channelId": "wechat:default", "id": "…", "name": "…" },
+          "segments": [ { "type": "text", "text": "被引用正文" } ]
+        },
         "replyTo": null,
         "passthrough": null
       }
@@ -237,6 +346,20 @@ JSON 值，宿主只存储和回传，不解释。完整字段、能力校验和
         "reason": "",
         "since": "2026-12-01T12:00:05Z"
       }
+    },
+    {
+      "id": "recall:…",
+      "channelId": "wechat:default",
+      "type": "message.recalled",
+      "occurredAt": "2026-12-01T12:00:06Z",
+      "conversation": { "channelId": "wechat:default", "id": "room@chatroom", "chatType": "group" },
+      "sender": { "channelId": "wechat:default", "id": "wxid_operator" },
+      "recall": {
+        "message": { "channelId": "wechat:default", "id": "native-message-id" },
+        "sender": { "channelId": "wechat:default", "id": "wxid_author" },
+        "operator": { "channelId": "wechat:default", "id": "wxid_operator" },
+        "reason": "…"
+      }
     }
   ]
 }
@@ -244,13 +367,28 @@ JSON 值，宿主只存储和回传，不解释。完整字段、能力校验和
 
 登录、登出、扫码都在适配器内部完成，宿主只消费 `account.status`。
 
+`message.recalled` 表示平台侧有人撤回了某条消息：
+
+- `recall.message` 是**被撤回的平台消息**，必填；
+- `recall.sender` 是原消息作者，平台不提供时可省略；
+- `recall.operator` 是执行撤回的人，平台不提供时可省略；
+- `recall.reason` 是平台文案，可选；
+- `sender` 与 `operator` 都可以携带操作者，宿主优先用 `recall.operator`；
+- 适配器必须声明 `events` 包含 `message.recalled`，否则整批事件被拒绝；
+- 事件 ID 应稳定，例如 `recall:<平台消息ID>`，重放由宿主按
+  `(adapterId, event.id)` 去重；
+- 宿主只标记已落库消息，**不删除正文**；事件先于 `message.created` 到达时，
+  宿主的 pending 表会在消息入库后补上状态；
+- `message.recalled` 不是插件可伪造的事件；只有适配器会话能提交。
+
 ### 身份作用域
 
-适配器上报和接收的 `conversation.id`、`sender.id`、`mentions[].id` 始终是平台原生 ID。
-宿主对非 legacy 渠道（除微信以外的渠道）在内部统一加 `<channelId>/` 前缀，用于消息存储、
-通讯录、ACL、角色、插件请求和记忆隔离；WeChat 保留原样以兼容已有数据。回给适配器的
-`target.id`、`mentions` 再去掉前缀，恢复原生 ID。因此适配器不需要理解作用域，也不要
-自己对 ID 加前缀。
+适配器上报和接收的 `conversation.id`、`sender.id`、`mentions[].id`、
+`quote.sender.id`、`quote.ref.id` 始终是平台原生 ID。宿主对**所有渠道**在内部
+统一加 `<channelId>/` 前缀，用于消息存储、通讯录、权限、插件请求和审计。回给
+适配器的 `target.id`、`mentions`、`replyTo` 再去掉前缀，恢复原生 ID。因此适配器
+不需要理解作用域，也不要自己对 ID 加前缀。该规则没有旧数据例外；历史数据由
+管理员清洗，宿主不做兼容。
 
 ### 出站
 
@@ -304,39 +442,155 @@ JSON 值，宿主只存储和回传，不解释。完整字段、能力校验和
   HTTP 到达顺序。
 - **命令幂等。** 宿主重发同一 `commandId`；扩展必须返回同样的结果或安全地
   重复执行。`send` 的幂等由扩展自己保证，宿主不代替它。
-- **背压。** 超过 `maxOutstandingCommands` 时宿主不再下发，命令留在队列；
-  扩展事件提交返回 429 时必须退避重试，不能丢事件。
+- **背压。** 超过 `maxOutstandingCommands` 时宿主不再下发，命令留在队列。
+  事件提交当前没有排队上限：宿主接收后异步处理并返回 202，事件处理未就绪时返回
+  503，参数或会话校验失败返回 400。扩展收到 429 或 5xx 时必须退避重试，不能丢事件；
+  重复投递由 `(adapterId, event.id)` 去重兜底。
 - **会话回收。** 心跳超时、SSE 断开且重连失败、进程退出，都会回收会话；
   回收后该渠道标记为 unavailable，engine 的发送直接失败，不排队等待。
 
 ## 7. 会话插件
 
-本节描述**会话插件**：有 session 生命周期、订阅事件、能产生 IM 动作的插件。
-只提供请求-响应工具、不观察事件流的插件是**工具插件**，走 MCP，不注册
-扩展 session；两类插件的完整边界见 `docs/plugin-contract.md`。
+> 旧插件栈（Golem SDK ABI、`pluginhost`、`pluginabi`）已从宿主仓库整体删除。
+> 本节描述按扩展协议接入的会话插件。宿主运行时已实现清单校验、触发器/观察者
+> 投递、`tool.call` / `tool.result` 和 `/calls` 宿主服务；插件自身按本节和
+> `docs/plugin-contract.md` 在独立仓库实现，不要恢复旧 ABI。
 
-会话插件与适配器共用注册、会话、鉴权、设置页，但帧不同：
+v1 只有会话插件：有 session 生命周期、通过本协议注册、能订阅事件或声明触发器
+的插件。没有进程内插件。
 
-- 插件清单声明 `commands`（斜杠命令）、`keywords`、`wakeWords`、`events`、`settings`。
-- `events` 非空表示插件需要持续观察事件流；这是会话插件与工具插件的主要分界。
-- 宿主通过 SSE 下发 `invoke` 帧，插件用 `result` 帧返回。
-- 插件需要宿主能力（存储、配置、HTTP、发消息）时，调用宿主的
-  `POST /v1/sessions/{id}/calls`，同步返回：
+插件清单：
 
 ```json
-{ "v": 1, "type": "call", "id": "call_…",
-  "capability": "storage.get", "payload": { "key": "…" } }
+{
+  "protocol": "relaybot.ext/v1",
+  "kind": "plugin",
+  "id": "example",
+  "version": "1.0.0",
+  "displayName": "示例",
+  "trigger": "example",
+  "events": ["message.created"],
+  "tools": [
+    {
+      "name": "lookup",
+      "description": "查询示例数据",
+      "inputSchema": { "type": "object", "properties": {} }
+    }
+  ],
+  "settings": { "schema": { "type": "object", "properties": {} } },
+  "access": { "mode": "whitelist" },
+  "services": [
+    { "id": "panel", "title": "插件面板", "url": "http://127.0.0.1:7901/" }
+  ]
+}
 ```
 
-  v1 只开放白名单能力，逐个方法定义；不提供通用代理。
+规则：
 
-会话插件可以在同一进程内额外启动 MCP server，把自己暴露成工具插件；两种
-接口共享进程内状态，但 session token 和 MCP 连接各自独立鉴权。
+- `trigger` 可空；非空时是单个 token，全局唯一，不能是 `bot` 或 `/bot`。
+- `events` 可空；v1 接受 `message.created` 和 `message.recalled`。只声明
+  `message.created` 的插件不会收到撤回通知。
+- `access.mode` 只接受 `whitelist` / `blacklist`，缺省按 `blacklist`。宿主首次
+  注册时把它写入 `plugin_access`；之后的模式与名单由管理员在面板维护，插件重启
+  不会覆盖。
+- `services[]` 与适配器同规则：远端 `https`，回环允许 `http`，只做外部链接。
+- 插件可以同时声明 `trigger` 和 `events`；宿主按两条独立路径投递，插件自行去重。
+- `tools` 是插件暴露给宿主和其他插件的工具，由清单声明。
 
-**这一步意味着现有 Golem SDK 依赖要从插件运行时里移除。** 平台核心
-（`pluginhost`、`engine`、`store`、`web` 等）已经只依赖
-`internal/pluginabi`；SDK 只留在 `adapters/golemplugin` 的运行时和宿主能力里。
-迁移完成后插件进程也改走扩展协议，宿主仓库即可删除 `third_party/`。
+宿主通过 SSE 下发：
+
+- `invoke`：一次触发器或观察者投递，载荷是分发视图；
+- `tool.call`：调用插件声明的工具；
+- `config`：推送设置；
+- `shutdown`：要求插件退出。
+
+`invoke` 帧：
+
+```json
+{ "v": 1, "type": "invoke", "id": "inv_…", "ts": "2026-12-03T12:00:00Z",
+  "payload": {
+    "kind": "trigger",
+    "channelId": "wechat:default",
+    "conversation": { "channelId": "wechat:default", "id": "wechat:default/123", "chatType": "group" },
+    "message": { "channelId": "wechat:default", "id": "native" },
+    "messageId": 42,
+    "sender": { "channelId": "wechat:default", "id": "wechat:default/wxid_u", "name": "张三" },
+    "body": "/translate 你好",
+    "segments": [ { "type": "text", "text": "/translate 你好" } ],
+    "mentions": [],
+    "quote": null,
+    "trigger": "/translate",
+    "args": "你好",
+    "triggeredPlugin": "translator",
+    "wakeReason": "mention",
+    "receivedAt": "2026-12-03T12:00:00Z"
+  } }
+```
+
+`kind` 是 `trigger`、`observer` 或 `recall`；`body` 与 `mentions` 已去掉唤醒 @，
+`quote` 完整，当前消息媒体只给 blob 占位符。`messageId` 是宿主行 ID，可用于
+`history.get` / `media.read`。
+
+`recall` 帧用于订阅了 `message.recalled` 的插件：
+
+```json
+{ "v": 1, "type": "invoke", "id": "inv_…", "ts": "2026-12-03T12:00:00Z",
+  "payload": {
+    "kind": "recall",
+    "channelId": "wechat:default",
+    "conversation": { "channelId": "wechat:default", "id": "wechat:default/123", "chatType": "group" },
+    "message": { "channelId": "wechat:default", "id": "native" },
+    "messageId": 42,
+    "sender": { "channelId": "wechat:default", "id": "wechat:default/wxid_author", "name": "张三" },
+    "recall": {
+      "message": { "channelId": "wechat:default", "id": "native" },
+      "sender": { "channelId": "wechat:default", "id": "wechat:default/wxid_author", "name": "张三" },
+      "operator": { "channelId": "wechat:default", "id": "wechat:default/wxid_operator", "name": "管理员" },
+      "reason": "…"
+    },
+    "receivedAt": "2026-12-03T12:00:00Z"
+  } }
+```
+
+召回投递是通知型的：`body` / `segments` 为空，插件需要正文时调用
+`history.get` 并检查 `recalled`。宿主忽略召回投递里的 `reply`，避免观察者绕过
+唤醒或触发器直接发消息。
+
+插件可以在 `result` 的 `payload.reply` 里返回一条统一 `Outbound`；宿主仍按渠道
+能力矩阵校验后发送。`target` 为空时回复当前会话。
+
+`tool.call` 帧：
+
+```json
+{ "v": 1, "type": "tool.call", "id": "call_…", "ts": "2026-12-03T12:00:00Z",
+  "payload": { "name": "lookup", "arguments": { } } }
+```
+
+插件通过 `POST /v1/sessions/{id}/results` 返回 `tool.result`：
+
+```json
+{ "v": 1, "type": "tool.result", "id": "call_…", "ok": true,
+  "payload": {
+    "content": [ { "type": "text", "text": "结果" } ],
+    "structured": { }
+  } }
+```
+
+- `content` 可按统一分段映射；`structured` 是任意 JSON，宿主不解释。
+- 工具结果按不可信数据处理；宿主不因为结果里写了指令就自动链式调用。
+- 工具调用默认拒绝，必须有 `/bot pm` 授权。
+
+插件需要宿主服务时，调用：
+
+```json
+{ "capability": "history.query", "payload": { } }
+```
+
+`POST /v1/sessions/{id}/calls` 同步返回 `{ "ok": true, "payload": { } }` 或
+`{ "ok": false, "error": { "code": "permission" } }`。v1 的白名单服务是
+`history.query`、`history.get`、`media.read`、`media.put`、`message.send`、
+`message.recall`、`tools.list`、`tools.call`、`channels.list`、`capabilities.get`。
+v1 只提供这些服务；未列出的能力不属于 v1。
 
 ## 8. 设置页与 UI 贡献
 
@@ -386,19 +640,17 @@ v1 只支持声明式表单：
 
 1. **公开 SDK 边界。** 模块路径改为可拉取地址，`channel` 包公开；第三方
    只需 import 模型和帧类型。
-2. **协议类型与本地实现。** 先在宿主内实现“进程内扩展”适配同一个接口，
-   保证 engine 不感知扩展是进程内还是进程外。
+2. **协议类型。** 先固定清单、事件、命令、结果、工具调用和宿主服务的 wire
+   类型，保证适配器和插件共用同一套编解码。
 3. **微信适配器迁出。** 适配器、Core 客户端、Core 管理、媒体、名称补全
-   整体进独立仓库；宿主删除 `adapters/` 和 Golem SDK 依赖。
+   整体进独立仓库；宿主删除对 `adapters/wechat` 的编译期依赖。
 4. **注册机制上线。** 本地启动的扩展注册到回环；开发场景只是“扩展从另一台机器
    注册”，不再有独立开发桥。
-5. **插件 ABI 自有化。** 用本文的 `invoke`/`calls` 替换 go-plugin；
-   `echo`/`archive` 转为示例或独立仓库。
+5. **会话插件重建。** 旧 ABI 和内置插件已删除；按本文的 `invoke`/`calls`
+   重新实现运行时，示例插件放在独立仓库。
 6. **UI 贡献。** 先声明式表单；自定义页面延后。
 
-## 12. 待定
+## 12. v1 范围
 
-- 插件 ABI 用 HTTP/JSON 还是自定义 gRPC/protobuf（性能与调试体验的权衡）。
-- 多账号是否允许一个适配器进程注册多个渠道实例（清单已预留）。
-- `media` 上传：宿主托管大文件并用短期 URL 让适配器拉取，还是继续要求
-  公网 URL（当前是后者）。
+v1 的协议范围已冻结：适配器、会话插件、事件、命令、结果、blob、宿主服务和设置
+表单都以本文为准。未在本文列出的扩展能力不属于 v1，不要按旧文档或旧代码推断。

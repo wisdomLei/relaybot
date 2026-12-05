@@ -1,4 +1,4 @@
-// Package extension is the adapter/plugin side of the RelayBot extension
+// Package extension is the adapter side of the RelayBot extension
 // protocol. It registers a manifest with the host, keeps an SSE command stream
 // open, and posts events and results back.
 //
@@ -124,8 +124,9 @@ func (c *Client) Register(ctx context.Context, manifest protocol.Manifest) (*Ses
 }
 
 // Handler is optional and type-asserted by Run: implement any of SendHandler,
-// RecallHandler, ManageHandler or ConfigHandler for the frames the adapter can
-// handle. An unimplemented frame gets an "unsupported" result.
+// RecallHandler, ManageHandler, ConfigHandler or the login handlers for the
+// frames the adapter can handle. An unimplemented frame gets an "unsupported"
+// result.
 type Handler any
 
 type SendHandler interface {
@@ -142,6 +143,35 @@ type ManageHandler interface {
 
 type ConfigHandler interface {
 	Config(context.Context, json.RawMessage) error
+}
+
+// LoginStartHandler answers a login.start command. The adapter owns the login
+// flow; the host only renders and forwards the QR code.
+type LoginStartHandler interface {
+	StartLogin(context.Context, string, bool) (protocol.LoginQR, error)
+}
+
+// LoginSubmitHandler answers login.submit. The password exists only for the
+// duration of the call and must never be logged or stored by the adapter.
+type LoginSubmitHandler interface {
+	SubmitLogin(context.Context, string, string, string) (protocol.LoginStatus, error)
+}
+
+// LoginCancelHandler answers login.cancel.
+type LoginCancelHandler interface {
+	CancelLogin(context.Context, string) (protocol.LoginStatus, error)
+}
+
+// InvokeHandler receives dispatch views. A plugin implements this to handle its
+// trigger and observer deliveries. The optional reply is validated and sent by
+// the host, not by the plugin.
+type InvokeHandler interface {
+	Invoke(context.Context, protocol.Invocation) (protocol.InvocationResult, error)
+}
+
+// ToolHandler executes one tool declared in the plugin manifest.
+type ToolHandler interface {
+	CallTool(context.Context, string, json.RawMessage) (protocol.ToolResult, error)
 }
 
 // Run opens the SSE command stream and serves commands until the context ends,
@@ -183,8 +213,13 @@ func (s *Session) Run(ctx context.Context, handler Handler) error {
 		if frame.Type == protocol.FrameShutdown {
 			return nil
 		}
-		payload, handleErr := s.handle(runCtx, handler, frame)
-		result := buildResult(frame.ID, payload, handleErr)
+		var result protocol.Frame
+		if isLoginFrame(frame.Type) {
+			result = s.handleLogin(runCtx, handler, frame)
+		} else {
+			payload, handleErr := s.handle(runCtx, handler, frame)
+			result = buildResult(frame.ID, payload, handleErr)
+		}
 		if err := s.postResult(runCtx, result); err != nil {
 			return err
 		}
@@ -266,9 +301,131 @@ func (s *Session) handle(ctx context.Context, handler Handler, frame protocol.Fr
 			return protocol.ResultPayload{}, fmt.Errorf("%w: config", channel.ErrUnsupported)
 		}
 		return protocol.ResultPayload{}, configurer.Config(ctx, command.Settings)
+	case protocol.FrameInvoke:
+		var invocation protocol.Invocation
+		if err := frame.DecodePayload(&invocation); err != nil {
+			return protocol.ResultPayload{}, err
+		}
+		invoker, ok := handler.(InvokeHandler)
+		if !ok {
+			return protocol.ResultPayload{}, fmt.Errorf("%w: invoke", channel.ErrUnsupported)
+		}
+		result, err := invoker.Invoke(ctx, invocation)
+		if err != nil {
+			return protocol.ResultPayload{}, err
+		}
+		return protocol.ResultPayload{Reply: result.Reply, Data: result.Data}, nil
+	case protocol.FrameToolCall:
+		var command protocol.ToolCallCommand
+		if err := frame.DecodePayload(&command); err != nil {
+			return protocol.ResultPayload{}, err
+		}
+		tool, ok := handler.(ToolHandler)
+		if !ok {
+			return protocol.ResultPayload{}, fmt.Errorf("%w: tool %q", channel.ErrUnsupported, command.Name)
+		}
+		result, err := tool.CallTool(ctx, command.Name, command.Arguments)
+		if err != nil {
+			return protocol.ResultPayload{}, err
+		}
+		return protocol.ResultPayload{Content: result.Content, Structured: result.Structured}, nil
 	default:
 		return protocol.ResultPayload{}, fmt.Errorf("%w: frame %q", channel.ErrUnsupported, frame.Type)
 	}
+}
+
+func isLoginFrame(frameType protocol.FrameType) bool {
+	switch frameType {
+	case protocol.FrameLoginStart, protocol.FrameLoginSubmit, protocol.FrameLoginCancel:
+		return true
+	}
+	return false
+}
+
+// handleLogin answers the three login commands with the frame types the host's
+// login path expects. A generic result frame would be rejected by the host,
+// because login.qr and login.status are specific result types.
+func (s *Session) handleLogin(ctx context.Context, handler Handler, frame protocol.Frame) protocol.Frame {
+	switch frame.Type {
+	case protocol.FrameLoginStart:
+		var command protocol.LoginStartCommand
+		if err := frame.DecodePayload(&command); err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		login, ok := handler.(LoginStartHandler)
+		if !ok {
+			return protocol.NewErrorResultFrame(frame.ID,
+				fmt.Errorf("%w: login.start", channel.ErrUnsupported))
+		}
+		qr, err := login.StartLogin(ctx, command.ChannelID, command.Refresh)
+		if err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		if qr.ChannelID == "" {
+			qr.ChannelID = command.ChannelID
+		}
+		if qr.ChannelID != command.ChannelID {
+			return protocol.NewErrorResultFrame(frame.ID,
+				fmt.Errorf("%w: login answer is for channel %q", channel.ErrInvalid, qr.ChannelID))
+		}
+		result, err := protocol.NewLoginQRResultFrame(frame.ID, qr)
+		if err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		return result
+	case protocol.FrameLoginSubmit:
+		var command protocol.LoginSubmitCommand
+		if err := frame.DecodePayload(&command); err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		login, ok := handler.(LoginSubmitHandler)
+		if !ok {
+			return protocol.NewErrorResultFrame(frame.ID,
+				fmt.Errorf("%w: login.submit", channel.ErrUnsupported))
+		}
+		status, err := login.SubmitLogin(ctx, command.ChannelID, command.Username, command.Password)
+		if err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		return loginStatusFrame(frame.ID, command.ChannelID, status)
+	case protocol.FrameLoginCancel:
+		var command protocol.LoginCancelCommand
+		if err := frame.DecodePayload(&command); err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		login, ok := handler.(LoginCancelHandler)
+		if !ok {
+			return protocol.NewErrorResultFrame(frame.ID,
+				fmt.Errorf("%w: login.cancel", channel.ErrUnsupported))
+		}
+		status, err := login.CancelLogin(ctx, command.ChannelID)
+		if err != nil {
+			return protocol.NewErrorResultFrame(frame.ID, err)
+		}
+		return loginStatusFrame(frame.ID, command.ChannelID, status)
+	default:
+		return protocol.NewErrorResultFrame(frame.ID,
+			fmt.Errorf("%w: login frame %q", channel.ErrUnsupported, frame.Type))
+	}
+}
+
+func loginStatusFrame(commandID, channelID string, status protocol.LoginStatus) protocol.Frame {
+	if status.ChannelID == "" {
+		status.ChannelID = channelID
+	}
+	if status.ChannelID != channelID {
+		return protocol.NewErrorResultFrame(commandID,
+			fmt.Errorf("%w: login answer is for channel %q", channel.ErrInvalid, status.ChannelID))
+	}
+	if status.Status == "" {
+		return protocol.NewErrorResultFrame(commandID,
+			fmt.Errorf("%w: login answer has no status", channel.ErrInvalid))
+	}
+	result, err := protocol.NewLoginStatusResultFrame(commandID, status)
+	if err != nil {
+		return protocol.NewErrorResultFrame(commandID, err)
+	}
+	return result
 }
 
 func buildResult(commandID string, payload protocol.ResultPayload, err error) protocol.Frame {
@@ -299,6 +456,45 @@ func (s *Session) SubmitEvents(ctx context.Context, events []channel.Event) erro
 	}
 	defer response.Body.Close()
 	return checkResponse(response, "submit events")
+}
+
+// CallHost invokes one v1 host service. The host enforces plugin permissions;
+// a denied call returns the wire permission error.
+func (s *Session) CallHost(ctx context.Context, capability string, payload any) (json.RawMessage, error) {
+	body, err := json.Marshal(protocol.Call{Capability: capability, Payload: mustJSON(payload)})
+	if err != nil {
+		return nil, err
+	}
+	response, err := s.doJSON(ctx, http.MethodPost, s.url("/calls"), body, s.client.http)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return nil, checkResponse(response, "call host service")
+	}
+	var result protocol.CallResponse
+	if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("extension: decode host call: %w", err)
+	}
+	if !result.OK {
+		if result.Error != nil {
+			return nil, result.Error.AsError()
+		}
+		return nil, errors.New("extension: host call failed")
+	}
+	return result.Payload, nil
+}
+
+func mustJSON(value any) json.RawMessage {
+	if value == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }
 
 func (s *Session) UploadBlob(ctx context.Context, mediaType string, data []byte) (string, error) {
@@ -347,6 +543,24 @@ func (s *Session) DownloadBlob(ctx context.Context, blobID string) ([]byte, stri
 		return nil, "", err
 	}
 	return data, response.Header.Get("Content-Type"), nil
+}
+
+// Unregister ends the session on the host. It is the normal shutdown path:
+// the host removes the adapter's channels immediately instead of waiting for
+// the heartbeat deadline. The call uses its own context because callers often
+// invoke it after their run context has already been cancelled.
+func (s *Session) Unregister(ctx context.Context) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.url(""), nil)
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Authorization", "Bearer "+s.Token)
+	response, err := s.client.http.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	return checkResponse(response, "unregister session")
 }
 
 func (s *Session) heartbeatLoop(ctx context.Context, cancel context.CancelFunc, failures chan<- error) {

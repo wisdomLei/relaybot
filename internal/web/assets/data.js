@@ -261,5 +261,18 @@
   }
 
   runButton.addEventListener("click", run);
+
+  // Preset buttons fill the editor and run it, so a shortcut is one click.
+  document.querySelectorAll("[data-sql-preset]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var sql = button.getAttribute("data-sql-preset") || "";
+      if (!sql) {
+        return;
+      }
+      textarea.value = sql;
+      run();
+    });
+  });
+
   textarea.focus();
 })();
