@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"relaybot/channel"
@@ -285,21 +286,20 @@ func CodeForError(err error) Code {
 	}
 }
 
-// FromError builds a wire error from any error.
+// FromError builds a wire error from any error. The message never repeats the
+// sentinel text: the category already travels in Code, so a receiver that
+// re-attaches the sentinel gets one "channel …" prefix instead of two.
 func FromError(err error) *Error {
 	if err == nil {
 		return nil
 	}
-	return &Error{Code: CodeForError(err), Message: err.Error()}
+	code := CodeForError(err)
+	return &Error{Code: code, Message: trimSentinelPrefix(err.Error(), code)}
 }
 
-// AsError converts a wire error back into a host sentinel error so callers can
-// keep using errors.Is.
-func (e *Error) AsError() error {
-	if e == nil {
-		return nil
-	}
-	sentinel := map[Code]error{
+// sentinelForCode returns the host sentinel a wire code maps back to.
+func sentinelForCode(code Code) error {
+	return map[Code]error{
 		CodeUnsupported:    channel.ErrUnsupported,
 		CodeInvalid:        channel.ErrInvalid,
 		CodePermission:     channel.ErrPermission,
@@ -308,14 +308,38 @@ func (e *Error) AsError() error {
 		CodeRateLimited:    channel.ErrRateLimited,
 		CodeUnavailable:    channel.ErrUnavailable,
 		CodeOutcomeUnknown: channel.ErrOutcomeUnknown,
-	}[e.Code]
+	}[code]
+}
+
+// trimSentinelPrefix removes a leading "<sentinel>: " so the wire message and
+// the reconstructed error do not say the same thing twice. Messages without
+// the prefix (an adapter or plugin wrote its own text) are left untouched.
+func trimSentinelPrefix(message string, code Code) string {
+	sentinel := sentinelForCode(code)
+	if sentinel == nil {
+		return message
+	}
+	if message == sentinel.Error() {
+		return ""
+	}
+	prefix := sentinel.Error() + ": "
+	return strings.TrimPrefix(message, prefix)
+}
+
+// AsError converts a wire error back into a host sentinel error so callers can
+// keep using errors.Is.
+func (e *Error) AsError() error {
+	if e == nil {
+		return nil
+	}
+	sentinel := sentinelForCode(e.Code)
 	if sentinel == nil {
 		return errors.New(string(e.Code) + ": " + e.Message)
 	}
 	if e.Message == "" {
 		return sentinel
 	}
-	return fmt.Errorf("%w: %s", sentinel, e.Message)
+	return fmt.Errorf("%w: %s", sentinel, trimSentinelPrefix(e.Message, e.Code))
 }
 
 func newCommandFrame(frameType FrameType, id string, payload any) (Frame, error) {

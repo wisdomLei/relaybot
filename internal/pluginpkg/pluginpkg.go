@@ -63,6 +63,15 @@ type Permissions struct {
 
 var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
 
+// semverPattern is Semantic Versioning 2.0.0 without build-metadata ordering:
+// major.minor.patch, optional -prerelease, optional +build. Package directory
+// names and upgrade decisions rely on the version being parseable, so a
+// non-semver version is rejected at install instead of being taken verbatim.
+var semverPattern = regexp.MustCompile(
+	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
+		`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?` +
+		`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+
 var hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$`)
 
 // Package is the host-side view of one installed plugin package.
@@ -366,8 +375,8 @@ func validateManifest(document installManifest) error {
 	if strings.TrimSpace(document.Version) == "" {
 		return errors.New("plugin.json has no version")
 	}
-	if strings.ContainsAny(document.Version, `/\`) || document.Version == "." || document.Version == ".." {
-		return fmt.Errorf("invalid plugin version %q", document.Version)
+	if !semverPattern.MatchString(document.Version) {
+		return fmt.Errorf("plugin version %q is not semver (expected major.minor.patch)", document.Version)
 	}
 	entry, err := safeArchivePath(document.Entry)
 	if err != nil {

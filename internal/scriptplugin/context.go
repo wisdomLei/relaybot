@@ -53,46 +53,59 @@ func (p *jsProgram) contextObject(vm *goja.Runtime, callCtx context.Context,
 	_ = obj.Set("config", config)
 
 	api := &contextAPI{program: p, vm: vm, ctx: callCtx, invocation: invocation}
-	_ = obj.Set("reply", api.reply)
-	_ = obj.Set("send", api.send)
-	_ = obj.Set("recall", api.recall)
-	_ = obj.Set("log", api.log)
+	api.expose(obj, "reply", api.reply)
+	api.expose(obj, "send", api.send)
+	api.expose(obj, "recall", api.recall)
+	api.expose(obj, "log", api.log)
 
 	history := vm.NewObject()
-	_ = history.Set("query", api.historyQuery)
-	_ = history.Set("get", api.historyGet)
+	api.expose(history, "query", api.historyQuery)
+	api.expose(history, "get", api.historyGet)
 	_ = obj.Set("history", history)
 
 	media := vm.NewObject()
-	_ = media.Set("read", api.mediaRead)
-	_ = media.Set("download", api.mediaDownload)
-	_ = media.Set("put", api.mediaPut)
+	api.expose(media, "read", api.mediaRead)
+	api.expose(media, "download", api.mediaDownload)
+	api.expose(media, "put", api.mediaPut)
 	_ = obj.Set("media", media)
 
 	tools := vm.NewObject()
-	_ = tools.Set("list", api.toolsList)
-	_ = tools.Set("call", api.toolsCall)
+	api.expose(tools, "list", api.toolsList)
+	api.expose(tools, "call", api.toolsCall)
 	_ = obj.Set("tools", tools)
 
 	channels := vm.NewObject()
-	_ = channels.Set("list", api.channelsList)
+	api.expose(channels, "list", api.channelsList)
 	_ = obj.Set("channels", channels)
 
 	capabilities := vm.NewObject()
-	_ = capabilities.Set("get", api.capabilitiesGet)
+	api.expose(capabilities, "get", api.capabilitiesGet)
 	_ = obj.Set("capabilities", capabilities)
 
 	storage := vm.NewObject()
-	_ = storage.Set("get", api.storageGet)
-	_ = storage.Set("set", api.storageSet)
-	_ = storage.Set("delete", api.storageDelete)
-	_ = storage.Set("list", api.storageList)
+	api.expose(storage, "get", api.storageGet)
+	api.expose(storage, "set", api.storageSet)
+	api.expose(storage, "delete", api.storageDelete)
+	api.expose(storage, "list", api.storageList)
 	_ = obj.Set("storage", storage)
 
 	httpAPI := vm.NewObject()
-	_ = httpAPI.Set("fetch", api.httpFetch)
+	api.expose(httpAPI, "fetch", api.httpFetch)
 	_ = obj.Set("http", httpAPI)
 	return obj, nil
+}
+
+// expose binds one ctx method. A host-side failure is thrown as a JS error
+// carrying err.code; returning the bare Go error would only expose a message.
+func (a *contextAPI) expose(target *goja.Object, name string,
+	fn func(...goja.Value) (goja.Value, error)) {
+	_ = target.Set(name, func(call goja.FunctionCall) goja.Value {
+		value, err := fn(call.Arguments...)
+		if err != nil {
+			panic(newScriptError(a.vm, err))
+		}
+		return value
+	})
 }
 
 type contextAPI struct {
@@ -104,7 +117,7 @@ type contextAPI struct {
 
 func (a *contextAPI) reply(args ...goja.Value) (goja.Value, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.reply: text or segments are required")
+		return nil, invalidArgs("ctx.reply: text or segments are required")
 	}
 	segments, err := a.segments(args[0])
 	if err != nil {
@@ -119,7 +132,7 @@ func (a *contextAPI) reply(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) send(args ...goja.Value) (goja.Value, error) {
 	if len(args) < 2 {
-		return nil, errors.New("ctx.send: target and segments are required")
+		return nil, invalidArgs("ctx.send: target and segments are required")
 	}
 	target, err := a.conversation(args[0])
 	if err != nil {
@@ -134,7 +147,7 @@ func (a *contextAPI) send(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) recall(args ...goja.Value) (goja.Value, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.recall: message reference is required")
+		return nil, invalidArgs("ctx.recall: message reference is required")
 	}
 	payload := map[string]any{}
 	exported, err := exportAny(args[0])
@@ -160,16 +173,16 @@ func (a *contextAPI) recall(args ...goja.Value) (goja.Value, error) {
 			payload["channelId"] = channelID
 		}
 	default:
-		return nil, errors.New("ctx.recall: message reference must be an object or message id")
+		return nil, invalidArgs("ctx.recall: message reference must be an object or message id")
 	}
 	if _, ok := payload["messageId"]; !ok {
-		return nil, errors.New("ctx.recall: messageId is required")
+		return nil, invalidArgs("ctx.recall: messageId is required")
 	}
 	if _, ok := payload["channelId"]; !ok && a.invocation != nil {
 		payload["channelId"] = a.invocation.ChannelID
 	}
 	if _, ok := payload["channelId"]; !ok {
-		return nil, errors.New("ctx.recall: channelId is required outside an invocation")
+		return nil, invalidArgs("ctx.recall: channelId is required outside an invocation")
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -204,11 +217,11 @@ func (a *contextAPI) mediaRead(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) mediaDownload(args ...goja.Value) (goja.Value, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.media.download: blobId is required")
+		return nil, invalidArgs("ctx.media.download: blobId is required")
 	}
 	blobID := strings.TrimSpace(args[0].String())
 	if blobID == "" {
-		return nil, errors.New("ctx.media.download: blobId is required")
+		return nil, invalidArgs("ctx.media.download: blobId is required")
 	}
 	if a.program.options.Host == nil {
 		return nil, errors.New("ctx.media.download: host is not available")
@@ -218,7 +231,8 @@ func (a *contextAPI) mediaDownload(args ...goja.Value) (goja.Value, error) {
 		return nil, err
 	}
 	if len(data) > a.program.maxResponse {
-		return nil, fmt.Errorf("ctx.media.download: blob exceeds %d bytes", a.program.maxResponse)
+		return nil, withCode(ScriptQuotaExceeded,
+			fmt.Errorf("ctx.media.download: blob exceeds %d bytes", a.program.maxResponse))
 	}
 	result := map[string]any{
 		"blobId": blobID,
@@ -231,7 +245,7 @@ func (a *contextAPI) mediaDownload(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) mediaPut(args ...goja.Value) (goja.Value, error) {
 	if len(args) < 1 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.media.put: base64 data is required")
+		return nil, invalidArgs("ctx.media.put: base64 data is required")
 	}
 	encoded := strings.TrimSpace(args[0].String())
 	data, err := base64.StdEncoding.DecodeString(encoded)
@@ -239,10 +253,11 @@ func (a *contextAPI) mediaPut(args ...goja.Value) (goja.Value, error) {
 		data, err = base64.RawStdEncoding.DecodeString(encoded)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("ctx.media.put: base64 data: %w", err)
+		return nil, invalidArgs("ctx.media.put: base64 data is invalid")
 	}
 	if len(data) > a.program.maxResponse {
-		return nil, fmt.Errorf("ctx.media.put: data exceeds %d bytes", a.program.maxResponse)
+		return nil, withCode(ScriptQuotaExceeded,
+			fmt.Errorf("ctx.media.put: data exceeds %d bytes", a.program.maxResponse))
 	}
 	meta := map[string]any{}
 	if len(args) > 1 && !goja.IsUndefined(args[1]) && !goja.IsNull(args[1]) {
@@ -278,11 +293,11 @@ func (a *contextAPI) toolsList(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) toolsCall(args ...goja.Value) (goja.Value, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.tools.call: name is required")
+		return nil, invalidArgs("ctx.tools.call: name is required")
 	}
 	name := strings.TrimSpace(args[0].String())
 	if name == "" {
-		return nil, errors.New("ctx.tools.call: name is required")
+		return nil, invalidArgs("ctx.tools.call: name is required")
 	}
 	arguments := json.RawMessage(`{}`)
 	if len(args) > 1 && !goja.IsUndefined(args[1]) && !goja.IsNull(args[1]) {
@@ -356,7 +371,7 @@ func (a *contextAPI) storageSet(args ...goja.Value) (goja.Value, error) {
 		return nil, err
 	}
 	if len(args) < 2 {
-		return nil, errors.New("ctx.storage.set: key and value are required")
+		return nil, invalidArgs("ctx.storage.set: key and value are required")
 	}
 	key, err := a.key(args)
 	if err != nil {
@@ -403,18 +418,18 @@ func (a *contextAPI) storageList(args ...goja.Value) (goja.Value, error) {
 
 func (a *contextAPI) httpFetch(args ...goja.Value) (goja.Value, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return nil, errors.New("ctx.http.fetch: options are required")
+		return nil, invalidArgs("ctx.http.fetch: options are required")
 	}
 	raw, present, err := exportJSON(args[0])
 	if err != nil {
 		return nil, err
 	}
 	if !present {
-		return nil, errors.New("ctx.http.fetch: options are required")
+		return nil, invalidArgs("ctx.http.fetch: options are required")
 	}
 	var request fetchRequest
 	if err := json.Unmarshal(raw, &request); err != nil {
-		return nil, fmt.Errorf("ctx.http.fetch: %w", err)
+		return nil, invalidArgs("ctx.http.fetch: options are invalid: %v", err)
 	}
 	response, err := a.program.network.fetch(a.ctx, a.program.httpClient, request, a.program.maxResponse)
 	if err != nil {
@@ -436,7 +451,7 @@ func (a *contextAPI) storageAllowed() error {
 
 func (a *contextAPI) key(args []goja.Value) (string, error) {
 	if len(args) == 0 || goja.IsUndefined(args[0]) || goja.IsNull(args[0]) {
-		return "", errors.New("ctx.storage: key is required")
+		return "", invalidArgs("ctx.storage: key is required")
 	}
 	return strings.TrimSpace(args[0].String()), nil
 }
@@ -453,7 +468,7 @@ func (a *contextAPI) payload(args []goja.Value) (json.RawMessage, error) {
 		return json.RawMessage(`{}`), nil
 	}
 	if !json.Valid(raw) {
-		return nil, errors.New("ctx: payload is not valid JSON")
+		return nil, invalidArgs("ctx: payload is not valid JSON")
 	}
 	return raw, nil
 }
@@ -486,7 +501,7 @@ func (a *contextAPI) sendMessage(target protocol.Conversation,
 
 func (a *contextAPI) defaultTarget() (protocol.Conversation, error) {
 	if a.invocation == nil {
-		return protocol.Conversation{}, errors.New("ctx.reply: no invocation conversation; use ctx.send")
+		return protocol.Conversation{}, invalidArgs("ctx.reply: no invocation conversation; use ctx.send")
 	}
 	return a.invocation.Conversation, nil
 }
@@ -510,19 +525,19 @@ func (a *contextAPI) conversation(value goja.Value) (protocol.Conversation, erro
 			return protocol.Conversation{}, err
 		}
 		if err := json.Unmarshal(raw, &target); err != nil {
-			return protocol.Conversation{}, fmt.Errorf("ctx.send: target: %w", err)
+			return protocol.Conversation{}, invalidArgs("ctx.send: target: %v", err)
 		}
 	default:
-		return protocol.Conversation{}, errors.New("ctx.send: target must be a conversation id or object")
+		return protocol.Conversation{}, invalidArgs("ctx.send: target must be a conversation id or object")
 	}
 	if target.ChannelID == "" && a.invocation != nil {
 		target.ChannelID = a.invocation.ChannelID
 	}
 	if target.ID == "" {
-		return protocol.Conversation{}, errors.New("ctx.send: target.id is required")
+		return protocol.Conversation{}, invalidArgs("ctx.send: target.id is required")
 	}
 	if target.ChannelID == "" {
-		return protocol.Conversation{}, errors.New("ctx.send: target.channelId is required")
+		return protocol.Conversation{}, invalidArgs("ctx.send: target.channelId is required")
 	}
 	if target.ChatType == "" && a.invocation != nil && target.ID == a.invocation.Conversation.ID {
 		target.ChatType = a.invocation.Conversation.ChatType
@@ -550,11 +565,11 @@ func (a *contextAPI) segments(value goja.Value) ([]protocol.Segment, error) {
 		}
 		var segments []protocol.Segment
 		if err := json.Unmarshal(raw, &segments); err != nil {
-			return nil, fmt.Errorf("ctx: segment: %w", err)
+			return nil, invalidArgs("ctx: segment: %v", err)
 		}
 		return segments, nil
 	default:
-		return nil, errors.New("ctx: text or segments are required")
+		return nil, invalidArgs("ctx: text or segments are required")
 	}
 }
 

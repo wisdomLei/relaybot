@@ -218,6 +218,10 @@
 `unsupported`、`permission`、`not_found`、`expired`、`rate_limited`、
 `unavailable`、`outcome_unknown`。
 
+`message` 是可读文本，**不再重复 `code` 对应的类别前缀**（例如 `permission`
+错误的消息不会以 `channel permission denied:` 开头）；接收方必须按 `code`
+分支，不要匹配 `message` 文本。
+
 ### 登录命令
 
 适配器在 `channels[].login.methods` 里声明该渠道支持的登录方式（`qr`、

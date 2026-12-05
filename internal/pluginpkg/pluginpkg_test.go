@@ -173,6 +173,34 @@ func writePackage(t *testing.T, dir string, files map[string]string) string {
 	return path
 }
 
+func TestPackageVersionMustBeSemver(t *testing.T) {
+	for _, version := range []string{"1.0.0", "0.0.1", "10.20.30", "1.2.3-rc.1", "1.2.3+build.5"} {
+		t.Run("accept "+version, func(t *testing.T) {
+			dir := t.TempDir()
+			zipPath := writePackage(t, dir, map[string]string{
+				"plugin.json":    pluginJSON("demo", version, "bin/plugin.exe", "demo"),
+				"bin/plugin.exe": "binary",
+			})
+			if _, err := Install(zipPath, filepath.Join(dir, "packages")); err != nil {
+				t.Fatalf("version %q was rejected: %v", version, err)
+			}
+		})
+	}
+	for _, version := range []string{"1.0", "v1.0.0", "1.0.0.0", "01.0.0", "1.0.0-", "1.0.0-rc..1", "1.0.0+"} {
+		t.Run("reject "+version, func(t *testing.T) {
+			dir := t.TempDir()
+			zipPath := writePackage(t, dir, map[string]string{
+				"plugin.json":    pluginJSON("demo", version, "bin/plugin.exe", "demo"),
+				"bin/plugin.exe": "binary",
+			})
+			_, err := Install(zipPath, filepath.Join(dir, "packages"))
+			if err == nil || !strings.Contains(err.Error(), "not semver") {
+				t.Fatalf("version %q error = %v, want a semver rejection", version, err)
+			}
+		})
+	}
+}
+
 func TestProcessPackageDefaultsToBackwardCompatibleRuntime(t *testing.T) {
 	dir := t.TempDir()
 	zipPath := writePackage(t, dir, map[string]string{

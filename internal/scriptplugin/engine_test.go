@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"relaybot/channel"
 	"relaybot/channel/protocol"
 	"relaybot/internal/pluginpkg"
 )
@@ -29,6 +31,7 @@ type fakeHost struct {
 	calls     []hostCall
 	blobs     map[string][]byte
 	responses map[string]json.RawMessage
+	errs      map[string]error
 	logs      []string
 }
 
@@ -40,7 +43,11 @@ func (h *fakeHost) CallHost(_ context.Context, capability string, payload any) (
 	h.mu.Lock()
 	h.calls = append(h.calls, hostCall{capability: capability, payload: encoded})
 	response, ok := h.responses[capability]
+	failure := h.errs[capability]
 	h.mu.Unlock()
+	if failure != nil {
+		return nil, failure
+	}
 	if !ok {
 		response = json.RawMessage(`{}`)
 	}
@@ -456,6 +463,71 @@ func TestOnRecallFallbackAndHandler(t *testing.T) {
 	if len(logs) != 1 || !strings.HasPrefix(logs[0], "warn:") {
 		t.Fatalf("logs = %+v", logs)
 	}
+}
+
+func TestContextErrorsExposeStableCodes(t *testing.T) {
+	readLog := func(t *testing.T, host *fakeHost) string {
+		t.Helper()
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		if len(host.logs) != 1 {
+			t.Fatalf("logs = %+v", host.logs)
+		}
+		return strings.TrimPrefix(host.logs[0], "info:")
+	}
+
+	t.Run("argument error is invalid_args", func(t *testing.T) {
+		host := &fakeHost{}
+		program := loadTestProgram(t, `
+			relaybot.onMessage = function (ctx) {
+				try { ctx.reply(); } catch (e) { ctx.log("info", e.code + "|" + e.message); }
+			};
+		`, ProgramOptions{Host: host})
+		if _, err := program.Invoke(context.Background(), testInvocation()); err != nil {
+			t.Fatalf("invoke: %v", err)
+		}
+		if got := readLog(t, host); got != "invalid_args|ctx.reply: text or segments are required" {
+			t.Fatalf("log = %q", got)
+		}
+	})
+
+	t.Run("host permission error keeps one prefix", func(t *testing.T) {
+		// The wire round trip is where the prefix used to be doubled.
+		hostErr := protocol.FromError(fmt.Errorf("%w: host service message.send is not granted",
+			channel.ErrPermission)).AsError()
+		host := &fakeHost{errs: map[string]error{"message.send": hostErr}}
+		program := loadTestProgram(t, `
+			relaybot.onMessage = function (ctx) {
+				try { ctx.reply("x"); } catch (e) { ctx.log("info", e.code + "|" + e.message); }
+			};
+		`, ProgramOptions{Host: host})
+		if _, err := program.Invoke(context.Background(), testInvocation()); err != nil {
+			t.Fatalf("invoke: %v", err)
+		}
+		got := readLog(t, host)
+		if !strings.HasPrefix(got, "permission_denied|") {
+			t.Fatalf("log = %q, want permission_denied", got)
+		}
+		if count := strings.Count(got, "channel permission denied"); count != 1 {
+			t.Fatalf("log = %q, sentinel appears %d times, want 1", got, count)
+		}
+	})
+
+	t.Run("network policy denial is network_blocked", func(t *testing.T) {
+		host := &fakeHost{}
+		program := loadTestProgram(t, `
+			relaybot.onMessage = function (ctx) {
+				try { ctx.http.fetch({ url: "https://example.com" }); }
+				catch (e) { ctx.log("info", e.code); }
+			};
+		`, ProgramOptions{Host: host})
+		if _, err := program.Invoke(context.Background(), testInvocation()); err != nil {
+			t.Fatalf("invoke: %v", err)
+		}
+		if got := readLog(t, host); got != "network_blocked" {
+			t.Fatalf("log = %q", got)
+		}
+	})
 }
 
 func TestResponseLimitClampsManifestValue(t *testing.T) {

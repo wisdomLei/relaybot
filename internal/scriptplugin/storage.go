@@ -80,7 +80,7 @@ func (s *storage) set(key string, value json.RawMessage) error {
 		return err
 	}
 	if !json.Valid(value) {
-		return errors.New("script storage: value is not valid JSON")
+		return invalidArgs("script storage: value is not valid JSON")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -104,7 +104,8 @@ func (s *storage) set(key string, value json.RawMessage) error {
 		} else {
 			delete(s.values, key)
 		}
-		return fmt.Errorf("script storage: quota exceeded (%d > %d bytes)", len(encoded), s.quota)
+		return withCode(ScriptQuotaExceeded,
+			fmt.Errorf("script storage: quota exceeded (%d > %d bytes)", len(encoded), s.quota))
 	}
 	return s.persist(encoded)
 }
@@ -170,7 +171,7 @@ func (s *storage) persist(encoded []byte) error {
 
 func validStorageKey(key string) error {
 	if key == "" || len(key) > maxStorageKeyBytes {
-		return fmt.Errorf("script storage: key must be 1..%d bytes", maxStorageKeyBytes)
+		return invalidArgs("script storage: key must be 1..%d bytes", maxStorageKeyBytes)
 	}
 	return nil
 }

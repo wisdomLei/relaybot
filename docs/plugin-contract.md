@@ -60,9 +60,11 @@ v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1�
 宿主：
 
 1. 先判断消息是否唤醒；
-2. 剥离句首 `@机器人` token 和对应的 `Mentions[0]`；
+2. 如果唤醒来源是句首的 `@机器人`，从分发视图正文里剥离这一个 token，
+   同时去掉对应的 `Mentions[0]`；其它唤醒方式（引用、私聊主人等）不改正文；
 3. 取分发视图正文的第一个 token，精确匹配触发器；
-4. 命中后把剩余正文作为 `args`，连同剩余 mentions、完整 quote 投递给插件。
+4. 命中后把**去掉触发词后的剩余正文**作为 `args`，连同剩余 mentions、完整
+   quote 投递给插件。
 
 规则：
 
@@ -70,6 +72,11 @@ v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1�
 - 触发器匹配精确、区分大小写。
 - 触发器不能是插件 ID 的别名集合；一个插件只有一个名字。
 - 未命中触发器的消息仍然交给观察者。
+- **分发视图正文不因命中触发器而改变。** `ctx.body`（清单里的 `Invocation.Body`）
+  仍是第 2 步之后的正文，包含触发词本身；只有 `ctx.trigger` / `ctx.args` 反映
+  触发器命中。需要"去掉触发词"的正文请用 `args`，不要从 `body` 自己截取。
+  观察者拿到的也是同一份正文（同样只做过第 2 步的 `@机器人` 剥离），只是
+  `ctx.trigger` / `ctx.args` 为空。
 - 触发器插件不自动获得历史上下文；需要时调用 `history.query`。
 
 输入：
@@ -92,10 +99,12 @@ v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1�
 
 宿主把唤醒后的消息投递给所有观察者：
 
-- 分发视图正文；
+- 分发视图正文（与触发器插件收到的 `ctx.body` 相同；消息同时命中触发器时，
+  正文里仍保留触发词）；
 - 剩余 mentions；
 - 完整 quote；
 - `triggered_plugin`（空表示没有命中触发器）；
+- 观察者的 `ctx.trigger` / `ctx.args` 为空，即使这条消息命中了某个触发器；
 - 当前消息媒体只给 blob 占位符。
 
 规则：
@@ -334,12 +343,43 @@ ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消�
 
 规则：
 
-- 宿主注册时校验 `inputSchema` 是合法 JSON；运行时按 schema 校验参数尚未实现，
-  插件不能把 schema 当权限依据。
+- 宿主注册时校验 `inputSchema` 是合法 JSON。`tool.call` 到达后、投递给插件前，
+  宿主先按 `inputSchema` 校验 `arguments`；不通过的直接以 `invalid`（错误码
+  `invalid_args`）拒绝，不投递给插件。支持的关键字见 6.1。
+- schema 校验只保证参数形状。插件仍必须自己执行业务校验（状态、权限、外部
+  约束、schema 之外的语义），并且不能把 schema 当权限依据。
 - 工具结果按不可信数据处理；不因为结果里有指令就自动调用其他工具。
 - 工具调用默认拒绝，必须有宿主服务授权（见第 7 节）。
 - 工具结果有大小上限；超限截断或拒绝，不把超大内容塞进宿主状态。
 - 工具不能绕过宿主直接发消息或访问平台。
+
+### 6.1 设置与 JSON Schema 校验
+
+插件在注册清单里用 `settings.schema` 声明设置表单，宿主渲染并保存；插件不能
+注入 HTML/JS。工具参数的运行时校验和面板保存设置时的校验使用同一个内置校验器
+（`internal/jsonschema`），它是 v1 的稳定行为：只接受下列关键字子集，未知关键字
+被忽略，`$ref` 和远程 schema 不解析。
+
+支持的关键字：`type`、`enum`、`const`、`required`、`properties`、
+`additionalProperties`、`items`、`minLength`、`maxLength`、`minimum`、`maximum`、
+`pattern`、`minItems`、`maxItems`、`minProperties`、`maxProperties`、`allOf`、
+`anyOf`、`oneOf`、`not`。
+
+面板保存设置时，除 schema 校验外还有固定的结构上限（不依赖插件自己声明）：
+
+| 限制 | 值 |
+|---|---|
+| 保存后的设置文档总大小 | 256 KiB |
+| 嵌套深度 | 8 层 |
+| 单个数组长度 | 100 项 |
+
+超出上限或 schema 不匹配会拒绝保存并给出原因，不会悄悄裁剪。这些上限和关键字
+集合是 v1 契约的一部分；放宽或收紧都需要变更单。
+
+**秘密字段。** 字段声明 `"secret": true` 或 `"format": "password"` 时按秘密
+处理：面板只显示空输入框，不回显已存值；提交为空表示保留原值，"清除"按钮或
+提交 `null` 才会删除。秘密值仍会通过 `config` 下发给插件（插件需要用它），
+但不会出现在面板、审计详情（只记字段名）或日志里。
 
 ## 7. 权限
 
@@ -377,7 +417,14 @@ data/plugins/<plugin-id>/
 - 宿主不提供通用 KV；插件数据目录就是存储边界。
 - 插件自己管理索引、缓存、记忆和日志的内容与格式。
 - 宿主不删除、不迁移、不修复插件派生数据。
-- 卸载插件时管理员可以选择保留、归档或清除插件目录；不影响宿主消息。
+- 卸载插件时管理员必须选一种数据处置，只影响该插件的宿主记录、包目录和数据目录，
+  不影响宿主消息、会话、联系人和审计：
+  - `keep`：保留 `data/plugins/<id>/`，只删除安装记录和包目录；
+  - `archive`：把数据目录移动到 `data/plugin-archive/<id>-<时间戳>/`，再删除安装
+    记录和包目录；
+  - `delete`：删除数据目录、安装记录和包目录，不可恢复。
+- 卸载前宿主先让在线插件退出；如果它在宽限期内没有退出，卸载中止，不删除仍在
+  运行进程下面的数据。
 - 宿主消息不自动过期，也不因为插件卸载而删除。
 
 ## 9. 生命周期
@@ -395,7 +442,8 @@ data/plugins/<plugin-id>/
 ## 10. 安全
 
 - 插件不能读取宿主数据库、其他插件目录、适配器 token。
-- 插件设置里的秘密字段只写不读回。
+- 插件设置里的秘密字段只写不读回：面板不回显，审计只记字段名，日志不记录值；
+  具体约定见 6.1。
 - 事件、命令、结果、工具结果都有大小上限。
 - 跨不可信网络必须使用 TLS 或 SSH 隧道。
 - 插件进程默认由外部监督；宿主也可以选配 `relaybot-plugin-runner` 托管已安装的
@@ -433,14 +481,14 @@ plugin.zip
 | 字段 | 说明 |
 |---|---|
 | `id` | 插件 ID，`^[a-z0-9][a-z0-9._-]{1,63}$` |
-| `version` | 版本号，不能含 `/`、`\`，不能是 `.` / `..` |
+| `version` | 语义化版本，必须是 `major.minor.patch`，可带 `-prerelease` 和 `+build`（如 `1.2.3`、`1.2.3-rc.1`、`1.2.3+build.5`）；非 semver 的包在安装时被拒绝 |
 | `displayName` | 面板显示名，可省略 |
 | `runtime` | `process` 或 `script`；省略时按 `process`，旧包不受影响 |
 | `engine` | 脚本插件必填，目前只支持 `js`；进程插件必须省略 |
 | `entry` | 相对路径：进程插件指向可执行文件，脚本插件指向 JS 入口（如 `plugin.js`） |
 | `args` | 启动参数数组，仅进程插件使用，可省略 |
 | `env` | 额外环境变量对象，仅进程插件使用，可省略 |
-| `autostart` | 宿主启动时是否自动拉起 |
+| `autostart` | 宿主启动时是否自动拉起；只对 runner 托管的本机安装包生效，外部自行启动的进程不受它影响 |
 | `limits` | 脚本插件沙箱配额，可省略；见下 |
 | `permissions` | 脚本插件沙箱权限，可省略；见下 |
 | `manifest` | 完整的扩展协议清单（`id` / `version` 必须与包一致） |
@@ -463,7 +511,8 @@ plugin.zip
 
 校验：
 
-- `manifest.id` 和 `manifest.version` 必须与 `plugin.json` 一致；
+- `version` 必须是 semver（见上表）；`manifest.id` 和 `manifest.version` 必须与
+  `plugin.json` 一致；
 - 清单按 `channel/protocol` 的规则校验（权限、事件、工具、设置 schema 等）；
 - `runtime=script` 必须声明 `engine`，`runtime=process` 不得声明 `engine`；
   `limits` 不得为负，`network` 逐项校验；
@@ -483,6 +532,30 @@ plugin.zip
 
 `relaybot.version` 从来不是语义化版本号。需要判断运行时请读 `relaybot.engine`；
 真正的 API 版本号以后由 `relaybot.apiVersion` 提供（本轮不提供）。
+
+**脚本侧错误码。** `ctx.*` 调用失败时抛出的 JS 错误对象（`name` 为 `GoError`）
+除 `message` 外还带稳定的 `code`；脚本按 `code` 分支，不要匹配 `message` 文本。
+`code` 是固定集合，新增类别需要契约变更：
+
+| `err.code` | 含义 |
+|---|---|
+| `permission_denied` | 宿主服务未授权，或插件没有对应沙箱权限 |
+| `quota_exceeded` | 配额或大小上限：storage 配额、请求/响应/返回体超限、宿主限流 |
+| `timeout` | 调用或网络请求超时 |
+| `network_blocked` | 出站被沙箱网络策略拒绝：不在白名单、私网/回环地址、非 https、重定向过多 |
+| `invalid_args` | 参数缺失或类型不对；也包括宿主按 `inputSchema` 拒绝的工具参数 |
+| `internal` | 宿主内部错误或未分类错误；按 `message` 记录，不要依赖具体文本 |
+
+```js
+try {
+  ctx.reply("hi");
+} catch (e) {
+  ctx.log("warn", "reply failed: " + e.code + ": " + e.message);
+}
+```
+
+`message` 不重复类别前缀（例如权限错误只有一个 `channel permission denied: …`）。
+单次调用超时由沙箱中断执行，不能通过 `try/catch` 捕获；宿主记录超时并重建 VM。
 
 上限：包 256 MiB、单文件 64 MiB、解包总量 512 MiB、条目 4096 个、
 `plugin.json` 256 KiB。

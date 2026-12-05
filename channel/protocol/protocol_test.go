@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -502,6 +503,26 @@ func TestErrorCodes(t *testing.T) {
 	}
 	if !errors.Is(wire.AsError(), channel.ErrRateLimited) {
 		t.Fatal("AsError lost the sentinel")
+	}
+}
+
+// A wire error must not repeat the sentinel text its code already carries:
+// callers re-attach the sentinel when reconstructing the error.
+func TestErrorRoundTripDoesNotRepeatSentinel(t *testing.T) {
+	original := fmt.Errorf("%w: host service message.send is not granted", channel.ErrPermission)
+	wire := FromError(original)
+	if wire.Code != CodePermission {
+		t.Fatalf("code = %q", wire.Code)
+	}
+	if strings.Contains(wire.Message, channel.ErrPermission.Error()) {
+		t.Fatalf("wire message still contains the sentinel: %q", wire.Message)
+	}
+	restored := wire.AsError()
+	if !errors.Is(restored, channel.ErrPermission) {
+		t.Fatalf("AsError lost the sentinel: %v", restored)
+	}
+	if count := strings.Count(restored.Error(), channel.ErrPermission.Error()); count != 1 {
+		t.Fatalf("restored error = %q, sentinel appears %d times", restored.Error(), count)
 	}
 }
 

@@ -127,11 +127,11 @@ func (p NetworkPolicy) explicitPrivateHost(host string) bool {
 func (p NetworkPolicy) validateURL(raw string) (*url.URL, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || parsed.Host == "" {
-		return nil, fmt.Errorf("script network: invalid URL %q", raw)
+		return nil, invalidArgs("script network: invalid URL %q", raw)
 	}
 	host := parsed.Hostname()
 	if host == "" || parsed.User != nil {
-		return nil, fmt.Errorf("script network: invalid URL %q", raw)
+		return nil, invalidArgs("script network: invalid URL %q", raw)
 	}
 	port := parsed.Port()
 	if port == "" {
@@ -141,20 +141,22 @@ func (p NetworkPolicy) validateURL(raw string) (*url.URL, error) {
 		case "http":
 			port = "80"
 		default:
-			return nil, fmt.Errorf("script network: URL must use https")
+			return nil, withCode(ScriptNetworkBlocked, errors.New("script network: URL must use https"))
 		}
 	}
 	if !p.Allows(host, port) {
-		return nil, fmt.Errorf("script network: host %q is not in the manifest allowlist", host)
+		return nil, withCode(ScriptNetworkBlocked,
+			fmt.Errorf("script network: host %q is not in the manifest allowlist", host))
 	}
 	switch parsed.Scheme {
 	case "https":
 	case "http":
 		if !isLoopbackHost(host) {
-			return nil, fmt.Errorf("script network: URL must use https unless it targets loopback")
+			return nil, withCode(ScriptNetworkBlocked,
+				errors.New("script network: URL must use https unless it targets loopback"))
 		}
 	default:
-		return nil, fmt.Errorf("script network: URL must use https")
+		return nil, withCode(ScriptNetworkBlocked, errors.New("script network: URL must use https"))
 	}
 	if err := p.checkAddresses(host); err != nil {
 		return nil, err
@@ -165,13 +167,15 @@ func (p NetworkPolicy) validateURL(raw string) (*url.URL, error) {
 func (p NetworkPolicy) checkAddresses(host string) error {
 	if ip := net.ParseIP(host); ip != nil {
 		if blockedIP(ip) && !p.explicitPrivateHost(host) {
-			return fmt.Errorf("script network: address %s is private", ip)
+			return withCode(ScriptNetworkBlocked,
+				fmt.Errorf("script network: address %s is private", ip))
 		}
 		return nil
 	}
 	if isLoopbackHost(host) {
 		if !p.explicitPrivateHost(host) {
-			return fmt.Errorf("script network: host %q is loopback", host)
+			return withCode(ScriptNetworkBlocked,
+				fmt.Errorf("script network: host %q is loopback", host))
 		}
 		return nil
 	}
@@ -181,7 +185,8 @@ func (p NetworkPolicy) checkAddresses(host string) error {
 	}
 	for _, ip := range addresses {
 		if blockedIP(ip) && !p.explicitPrivateHost(host) {
-			return fmt.Errorf("script network: host %q resolves to a private address", host)
+			return withCode(ScriptNetworkBlocked,
+				fmt.Errorf("script network: host %q resolves to a private address", host))
 		}
 	}
 	return nil
@@ -217,7 +222,8 @@ func (p NetworkPolicy) fetch(ctx context.Context, client *http.Client, request f
 	}
 	body := request.Body
 	if len(body) > maxBody {
-		return fetchResponse{}, fmt.Errorf("script network: request body exceeds %d bytes", maxBody)
+		return fetchResponse{}, withCode(ScriptQuotaExceeded,
+			fmt.Errorf("script network: request body exceeds %d bytes", maxBody))
 	}
 	timeout := defaultTimeout
 	if request.TimeoutMs > 0 {
@@ -247,7 +253,7 @@ func (p NetworkPolicy) fetch(ctx context.Context, client *http.Client, request f
 	base.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		redirects++
 		if redirects > 5 {
-			return errors.New("script network: too many redirects")
+			return withCode(ScriptNetworkBlocked, errors.New("script network: too many redirects"))
 		}
 		_, err := p.validateURL(next.URL.String())
 		return err
@@ -262,7 +268,8 @@ func (p NetworkPolicy) fetch(ctx context.Context, client *http.Client, request f
 		return fetchResponse{}, fmt.Errorf("script network: read response: %w", err)
 	}
 	if len(data) > maxBody {
-		return fetchResponse{}, fmt.Errorf("script network: response exceeds %d bytes", maxBody)
+		return fetchResponse{}, withCode(ScriptQuotaExceeded,
+			fmt.Errorf("script network: response exceeds %d bytes", maxBody))
 	}
 	headers := make(map[string]string, len(response.Header))
 	for key, values := range response.Header {
