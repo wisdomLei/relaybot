@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"relaybot/internal/hostlimits"
 )
 
 // fetchRequest is the ctx.http.fetch argument.
@@ -243,7 +245,7 @@ func (p NetworkPolicy) fetch(ctx context.Context, client *http.Client, request f
 		return fetchResponse{}, fmt.Errorf("script network: build request: %w", err)
 	}
 	for key, value := range request.Headers {
-		if strings.TrimSpace(key) == "" || len(value) > 8192 {
+		if strings.TrimSpace(key) == "" || len(value) > hostlimits.HTTPHeaderValueMaxBytes {
 			continue
 		}
 		httpRequest.Header.Set(key, value)
@@ -252,7 +254,7 @@ func (p NetworkPolicy) fetch(ctx context.Context, client *http.Client, request f
 	base := *client
 	base.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		redirects++
-		if redirects > 5 {
+		if redirects > hostlimits.HTTPMaxRedirects {
 			return withCode(ScriptNetworkBlocked, errors.New("script network: too many redirects"))
 		}
 		_, err := p.validateURL(next.URL.String())

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"relaybot/internal/hostlimits"
 	"relaybot/internal/jsonschema"
 	"relaybot/internal/store"
 )
@@ -17,13 +18,13 @@ import (
 // settingsMaxBytes caps one plugin's stored settings document. Nested forms
 // make it easy to submit an enormous array; the limit is enforced before the
 // value reaches SQLite.
-const settingsMaxBytes = 256 << 10
+const settingsMaxBytes = hostlimits.SettingsMaxBytes
 
 // settingsMaxDepth and settingsMaxArrayItems are structural limits that apply
 // even when the plugin's schema does not declare maxItems or nesting bounds.
 const (
-	settingsMaxDepth      = 8
-	settingsMaxArrayItems = 100
+	settingsMaxDepth      = hostlimits.SettingsMaxDepth
+	settingsMaxArrayItems = hostlimits.SettingsMaxArrayItems
 )
 
 // SettingsPusher delivers the stored settings document to one online plugin

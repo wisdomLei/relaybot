@@ -370,6 +370,11 @@ ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消�
 `pattern`、`minItems`、`maxItems`、`minProperties`、`maxProperties`、`allOf`、
 `anyOf`、`oneOf`、`not`。
 
+以下写法同属契约，按 JSON Schema 语义处理：布尔 schema（`true` 接受任意值，
+`false` 拒绝任意值）、`type` 取字符串数组（任一匹配即通过）、
+`additionalProperties` 取 schema 对象（逐个校验未在 `properties` 里声明的字段）。
+其他位置出现的关键字、以及 `$ref` 等本表之外的写法一律忽略。
+
 面板保存设置时，除 schema 校验外还有固定的结构上限（不依赖插件自己声明）：
 
 | 限制 | 值 |
@@ -381,10 +386,17 @@ ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消�
 超出上限或 schema 不匹配会拒绝保存并给出原因，不会悄悄裁剪。这些上限和关键字
 集合是 v1 契约的一部分；放宽或收紧都需要变更单。
 
-**秘密字段。** 字段声明 `"secret": true` 或 `"format": "password"` 时按秘密
-处理：面板只显示空输入框，不回显已存值；提交为空表示保留原值，"清除"按钮或
-提交 `null` 才会删除。秘密值仍会通过 `config` 下发给插件（插件需要用它），
-但不会出现在面板、审计详情（只记字段名）或日志里。
+**秘密字段。** 判定是精确匹配、区分大小写，来源只有两个：
+
+- 属性 schema 里 `"secret": true`；
+- 或 `"format": "password"`（v1 唯一的 format 别名）。
+
+其他 `format` 值（例如 `"email"`）不改变秘密语义。秘密语义只作用于 schema
+顶层 `properties` 里的字段：面板只显示空输入框，不回显已存值；提交空字符串
+表示保留原值，"清除"按钮或提交 `null` 才会删除。嵌套对象整体以 JSON 编辑器
+保存，其中声明的 `secret` 不生效，作者不要把秘密放进嵌套对象。秘密值仍会通过
+`config` 下发给插件（插件需要用它），但不会出现在面板、审计详情（只记字段名）
+或日志里。
 
 ## 7. 权限
 
@@ -503,7 +515,7 @@ plugin.zip
 | 字段 | 默认 | 上限 | 说明 |
 |---|---|---|---|
 | `timeoutMs` | 10000 | 30000 | 单次调用和顶层的执行超时；超过上限的包在安装时被拒绝，不做静默截断 |
-| `memoryMb` | 引擎默认 | — | 沙箱内存配额 |
+| `memoryMb` | — | — | v1 接受该字段但不生效：只校验为非负，不做内存限制 |
 | `maxResponseBytes` | 1 MiB | 8 MiB | 单次返回结果的字节上限 |
 
 脚本插件的 `permissions` 与 `manifest.permissions`（宿主服务授权）是两套：
@@ -540,7 +552,7 @@ plugin.zip
 
 **脚本侧错误码。** `ctx.*` 调用失败时抛出的 JS 错误对象（`name` 为 `GoError`）
 除 `message` 外还带稳定的 `code`；脚本按 `code` 分支，不要匹配 `message` 文本。
-`code` 是固定集合，新增类别需要契约变更：
+`code` 是固定集合，新增类别必须走契约变更单：
 
 | `err.code` | 含义 |
 |---|---|
@@ -563,7 +575,11 @@ try {
 单次调用超时由沙箱中断执行，不能通过 `try/catch` 捕获；宿主记录超时并重建 VM。
 
 上限：包 256 MiB、单文件 64 MiB、解包总量 512 MiB、条目 4096 个、
-`plugin.json` 256 KiB。
+`plugin.json` 256 KiB。私有存储配额为 256 KiB（整个 `storage.json`，按 JSON
+编码后计），v1 固定，不随插件声明变化。
+
+上面这些数字、以及脚本超时、HTTP 超时与重定向、设置文档上限等，由
+`relaybot limits --json` 机器可读导出（见 11.5），插件作者和 SDK 以导出为准。
 
 解包位置：`data/packages/plugins/<id>/<version>/`。安装记录写入宿主数据库，
 与在线 session 无关；离线安装记录会单独出现在面板里。
@@ -646,6 +662,61 @@ runner 启动插件时在插件环境里注入：
 在线卡片的 `runtime` / `engine` 取自安装记录：脚本插件显示“脚本 · JS”，
 原生进程或外部进程显示“原生进程”。
 
+### 11.5 limits 导出（`relaybot limits --json`）
+
+宿主二进制带一个只读子命令，导出本版本实际执行的数值上限，供插件 SDK 与作者
+工具做机器 diff，不再手抄：
+
+```text
+relaybot limits --json
+{
+  "hostCommit": "756ef63582a93d51f0cb3c173a853b1187b9a69d",
+  "entries": [
+    { "id": "package.maxBytes", "value": 268435456, "unit": "bytes",
+      "origin": "host", "stability": "stable",
+      "source": "relaybot/internal/hostlimits: PackageMaxBytes",
+      "appliesTo": "plugin zip size at preview and install" }
+  ]
+}
+```
+
+- `hostCommit` 是构建时写入的 VCS 提交；构建不带 VCS 信息时（例如 `go run` 或
+  从源码包构建）为空字符串。
+- `entries` 覆盖所有由宿主 Go 常量决定的条目，`id` 与 SDK `limits.json` 一致。
+  仅由契约决定、宿主不计算的条目（如 `invocation.memoryMb.enforced`）不在
+  此列。`origin` 恒为 `host`；`stability` 为 `stable` 或 `internal`，后者表示
+  实现细节、作者不应依赖。
+- 值与宿主执行代码引用同一批常量（`internal/hostlimits`）。宿主测试锁定
+  `id` 集合与数值，增删改必须同时改契约并走变更单。
+- 不带 `--json` 时输出 ID / 值 / 单位三列的表格，方便人工查看。
+
+### 11.6 规范导出（`relaybot spec --json`）
+
+标识符与触发词规则同样由宿主导出，SDK 生成 JSON Schema 时直接嵌入，不再手抄：
+
+```text
+relaybot spec --json
+{
+  "hostCommit": "…",
+  "patterns": {
+    "pluginId": "^[a-z0-9][a-z0-9._-]{1,63}$",
+    "toolName": "^[a-z0-9][a-z0-9._-]{0,63}$",
+    "semver":   "^…$"
+  },
+  "trigger": {
+    "reserved": ["bot", "/bot"],
+    "rule": "single token: no whitespace by Go's Unicode whitespace rules, and not one of the reserved tokens",
+    "match": "after trimming leading whitespace, the first whitespace-delimited token … is ctx.args"
+  }
+}
+```
+
+- 三条正则与宿主校验（`channel/protocol`、`internal/pluginpkg`）引用同一常量，
+  SDK schema 可直接嵌入 `patterns` 的值。
+- 触发词不是正则：宿主用 Go 的 Unicode 空白判定，而 RE2 的 `\s` 只覆盖 ASCII。
+  因此导出为 `rule` + `reserved` + `match`；schema 若用 `^\S+$` 近似，需知道
+  这个边界差异。
+
 ## 12. 实现状态
 
 | 能力 | 状态 |
@@ -666,5 +737,6 @@ runner 启动插件时在插件环境里注入：
 | `relaybot-plugin-runner` 进程托管与日志 | 已实现 |
 | 插件卸载（保留/归档/清除数据目录） | 已实现 |
 | `history.query/get` 的 @ 关系与完整引用 | 已实现 |
+| limits / 标识符规范导出（`relaybot limits --json`、`relaybot spec --json`） | 已实现 |
 
 实现顺序见 `docs/host-architecture.md` 第 12 节。

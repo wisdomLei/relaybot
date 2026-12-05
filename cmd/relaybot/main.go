@@ -22,6 +22,19 @@ import (
 )
 
 func main() {
+	// Read-only subcommands must run before flag.Parse, which stops at the
+	// first non-flag argument.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "limits":
+			runSubcommand("limits", runLimits, os.Args[2:])
+			return
+		case "spec":
+			runSubcommand("spec", runSpec, os.Args[2:])
+			return
+		}
+	}
+
 	mode := flag.String("mode", "", "process mode: host or runner (default: desktop shell on Windows, host elsewhere)")
 	configPath := flag.String("config", "", "path to relaybot.json for host mode (relative paths resolve against the install root)")
 	flag.Parse()
@@ -44,6 +57,18 @@ func main() {
 		if errors.Is(err, app.ErrInvalidConfig) {
 			os.Exit(2)
 		}
+		os.Exit(1)
+	}
+}
+
+// runSubcommand runs one read-only subcommand and exits non-zero on failure.
+// Asking for help is not a failure.
+func runSubcommand(name string, run func([]string) error, args []string) {
+	if err := run(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
+		fmt.Fprintf(os.Stderr, "relaybot %s: %v\n", name, err)
 		os.Exit(1)
 	}
 }

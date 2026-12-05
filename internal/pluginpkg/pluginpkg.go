@@ -19,16 +19,19 @@ import (
 	"strings"
 
 	"relaybot/channel/protocol"
+	"relaybot/internal/hostlimits"
 )
 
 // Package limits. They bound what an administrator upload and what the panel
-// previews; a package over the limit is rejected before extraction.
+// previews; a package over the limit is rejected before extraction. The values
+// live in internal/hostlimits so `relaybot limits --json` exports the same
+// numbers the installer enforces.
 const (
-	MaxPackageBytes = 256 << 20
-	MaxFileBytes    = 64 << 20
-	MaxTotalBytes   = 512 << 20
-	MaxEntries      = 4096
-	MaxManifestSize = 256 << 10
+	MaxPackageBytes = hostlimits.PackageMaxBytes
+	MaxFileBytes    = hostlimits.PackageFileMaxBytes
+	MaxTotalBytes   = hostlimits.PackageTotalMaxBytes
+	MaxEntries      = hostlimits.PackageMaxEntries
+	MaxManifestSize = hostlimits.PackageManifestMaxBytes
 )
 
 // Plugin runtimes. A process plugin is launched as a child executable; a
@@ -42,7 +45,7 @@ const (
 	// MaxScriptTimeoutMs is the largest invocation timeout a script package may
 	// declare. It is shorter than the host's 2-minute delivery TTL, and packages
 	// asking for more are rejected at install rather than silently clamped.
-	MaxScriptTimeoutMs = 30000
+	MaxScriptTimeoutMs = hostlimits.InvocationTimeoutMsMax
 )
 
 // Limits are the sandbox quotas a script plugin declares. Zero values mean the
@@ -61,16 +64,20 @@ type Permissions struct {
 	Storage bool     `json:"storage,omitempty"`
 }
 
-var idPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,63}$`)
+var idPattern = regexp.MustCompile(protocol.PluginIDPattern)
 
-// semverPattern is Semantic Versioning 2.0.0 without build-metadata ordering:
-// major.minor.patch, optional -prerelease, optional +build. Package directory
+// SemverPattern is Semantic Versioning 2.0.0 without build-metadata ordering:
+// major.minor.patch, optional -prerelease, optional +build. It is exported as
+// a string for `relaybot spec --json`, which the plugin SDK uses to generate
+// its schema; the compiled copy below is what install enforces.
+const SemverPattern = `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
+	`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?` +
+	`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`
+
+// semverPattern is SemverPattern compiled for package checks. Package directory
 // names and upgrade decisions rely on the version being parseable, so a
 // non-semver version is rejected at install instead of being taken verbatim.
-var semverPattern = regexp.MustCompile(
-	`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
-		`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?` +
-		`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+var semverPattern = regexp.MustCompile(SemverPattern)
 
 var hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$`)
 

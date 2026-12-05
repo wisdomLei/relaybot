@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"relaybot/channel/protocol"
+	"relaybot/internal/hostlimits"
 	"relaybot/internal/pluginpkg"
 )
 
@@ -73,22 +74,22 @@ const JSEngine = "js"
 func DefaultEngine() Engine { return jsEngine{} }
 
 const (
-	defaultTimeout = 10 * time.Second
-	minTimeout     = 100 * time.Millisecond
+	defaultTimeout = hostlimits.InvocationTimeoutMsDefault * time.Millisecond
+	minTimeout     = hostlimits.InvocationTimeoutMsMin * time.Millisecond
 	// maxTimeout bounds a manifest's timeoutMs. It is deliberately shorter than
 	// the host's 2-minute delivery TTL: an invocation that overruns its own
 	// budget must fail while the host still has time to answer. Packages above
 	// this are rejected at install, so the clamp is only a safety net.
-	maxTimeout           = pluginpkg.MaxScriptTimeoutMs * time.Millisecond
-	defaultResponseBytes = 1 << 20
+	maxTimeout           = hostlimits.InvocationTimeoutMsMax * time.Millisecond
+	defaultResponseBytes = hostlimits.InvocationResponseBytesDefault
 	// maxResponseBytes is the hard ceiling for a manifest override. A package
 	// cannot ask the runner to buffer an unbounded response in memory.
-	maxResponseBytes     = 8 << 20
-	defaultStorageQuota  = 256 << 10
-	defaultQueueDepth    = 16
-	maxQueuedInvocations = 64
-	maxStorageKeyBytes   = 128
-	maxRequestTimeout    = 60 * time.Second
+	maxResponseBytes     = hostlimits.InvocationResponseBytesMax
+	defaultStorageQuota  = hostlimits.StorageQuotaBytes
+	defaultQueueDepth    = hostlimits.InvocationQueueDepthDefault
+	maxQueuedInvocations = hostlimits.InvocationQueueDepthMax
+	maxStorageKeyBytes   = hostlimits.StorageKeyMaxBytes
+	maxRequestTimeout    = hostlimits.HTTPTimeoutMsMax * time.Millisecond
 )
 
 func clampTimeout(limits pluginpkg.Limits) time.Duration {
