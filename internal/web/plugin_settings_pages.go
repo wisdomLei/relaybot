@@ -212,16 +212,26 @@ func (s *Server) savePluginSettingsJSON(ctx context.Context, pluginID string, sc
 			continue
 		}
 		value, present := document[name]
-		if !present || isEmptyJSONString(value) {
+		switch {
+		case !present:
+			// A secret the request did not mention keeps the stored value: the
+			// panel never shows the current value, so an untouched field must
+			// not erase it.
+			if previous, ok := stored[name]; ok {
+				document[name] = previous
+			}
+		case isJSONNull(value):
+			// An explicit null clears the secret, including from the document
+			// pushed to the plugin. This must run before the empty-string case:
+			// unmarshalling "null" into a string yields "" without an error,
+			// so the empty-string check would otherwise keep the old value.
+			delete(document, name)
+		case isEmptyJSONString(value):
 			if previous, ok := stored[name]; ok {
 				document[name] = previous
 			} else {
 				delete(document, name)
 			}
-			continue
-		}
-		if isJSONNull(value) {
-			delete(document, name)
 		}
 	}
 	merged, err := json.Marshal(document)
