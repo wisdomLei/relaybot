@@ -10,7 +10,9 @@ To avoid stepping on each other:
 
 # 工作区与仓库边界
 
-- 本地工作区是 `C:\Users\relaybot\relaybot-workspace\`：`relaybot`（本仓库，宿主）、`relaybot-adapters`、`relaybot-plugins` 三个独立 git 仓库，外加不入库的 `relaybot-dev`（可执行文件、数据、日志）。根目录的 `go.work` 把三个模块连成一个 Go workspace。
+- 本地工作区把三个独立 git 仓库放在同一个父目录：`relaybot`（本仓库，宿主）、
+  适配器仓库、插件仓库；同目录下还有一个不入库的开发目录（可执行文件、数据、
+  日志）。父目录里的 `go.work` 把三个模块连成一个 Go workspace。
 - 依赖方向：适配器/插件只依赖宿主公开包（`channel`、`channel/protocol`、`channel/extension`），不要 import 宿主的 `internal/...`。宿主也不要反过来依赖适配器/插件仓库。
 - 新增适配器或插件时放在对应仓库，不要把业务代码重新塞回宿主。
 

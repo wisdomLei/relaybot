@@ -18,9 +18,9 @@ func TestValidateBindAddress(t *testing.T) {
 	}{
 		{name: "loopback ipv4", value: "127.0.0.1:8090"},
 		{name: "loopback ipv6", value: "[::1]:8090"},
-		{name: "lan without opt-in", value: "203.0.113.10:8090", wantErr: true},
+		{name: "lan without opt-in", value: "10.0.0.20:8090", wantErr: true},
 		{name: "tailscale without opt-in", value: "100.64.0.1:8090", wantErr: true},
-		{name: "lan with opt-in", value: "203.0.113.10:8090", allowLAN: true},
+		{name: "lan with opt-in", value: "10.0.0.20:8090", allowLAN: true},
 		{name: "tailscale with opt-in", value: "100.64.0.1:8090", allowLAN: true},
 		{name: "empty host", value: ":8090", wantErr: true},
 		{name: "empty host with opt-in", value: ":8090", allowLAN: true, wantErr: true},

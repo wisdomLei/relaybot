@@ -1,6 +1,8 @@
 # 构建产物
 dist/
 dist-dev/
+dist-release/
+dist-release-*/
 artifacts/
 bin/
 .relaybot-dev/
@@ -10,6 +12,8 @@ data/
 .devhost/
 logs/
 todo.md
+runtime.json
+setup-token.txt
 
 # 密钥与令牌
 dev-bridge.token
@@ -23,15 +27,16 @@ credentials.json
 # 临时与本地发布缓存
 .atlas/
 .tmp-*
-$null
 *.log
 *.db
+*.db-journal
 *.db-shm
 *.db-wal
+*.sqlite
 *.zip
 *.exe
 
-# 本机部署/构建脚本与 Atlas 发布描述，仅在本机维护，不入库
+# 本机构建与发布脚本，仅在本机维护，不入库
 scripts/
 
 # 测试与编辑器生成的文件
