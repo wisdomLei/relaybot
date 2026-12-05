@@ -439,8 +439,14 @@ func buildResult(commandID string, payload protocol.ResultPayload, err error) pr
 	return frame
 }
 
-// SubmitEvents posts a batch. The host de-duplicates by event id, so callers
-// may retry after a 429 or a network failure.
+// SubmitEvents posts a batch. The host de-duplicates by (adapterId, event.id),
+// so callers may retry the whole batch after a 429 or a network failure.
+//
+// A 429 means the batch is unconfirmed, not that nothing was stored: the host
+// validates event by event and may have accepted a prefix. Retry failures come
+// back as *RetryableError: errors.Is matches channel.ErrRateLimited for 429 and
+// channel.ErrUnavailable for 5xx and transport failures, and the type carries
+// the server's Retry-After hint.
 func (s *Session) SubmitEvents(ctx context.Context, events []channel.Event) error {
 	wire := make([]protocol.Event, 0, len(events))
 	for _, event := range events {
@@ -452,10 +458,10 @@ func (s *Session) SubmitEvents(ctx context.Context, events []channel.Event) erro
 	}
 	response, err := s.doJSON(ctx, http.MethodPost, s.url("/events"), body, s.client.http)
 	if err != nil {
-		return err
+		return retryableTransport(ctx, "submit events", err)
 	}
 	defer response.Body.Close()
-	return checkResponse(response, "submit events")
+	return checkEventResponse(response, "submit events", time.Now())
 }
 
 // CallHost invokes one v1 host service. The host enforces plugin permissions;
