@@ -19,7 +19,7 @@ To avoid stepping on each other:
 # 外部文档
 
 - Golem Core / SDK 的 HTTP 接口文档以官方为准：<https://golem.apifox.cn/llms.txt>（文档站 <https://golem.apifox.cn>）。接口快照不随本仓库分发；涉及 Core 接口（语音转文字、下载语音、消息同步等）时现查官方文档，不要凭记忆猜接口。
-- 构建与发布脚本在本机 `scripts/` 目录（已 gitignore，不入库）：`build-release.ps1`、Linux unit/安装脚本和本地部署描述。部署平台、域名、反向代理和服务名属于外部部署方案，不写进仓库文档或代码。
+- 发布构建脚本随仓库分发：`scripts/build-release.ps1` 和 `scripts/linux/`（安装脚本、systemd unit）。其余本机调试脚本和部署描述留在本机 `scripts/`（已 gitignore，不入库）。部署平台、域名、反向代理和服务名属于外部部署方案，不写进仓库文档或代码。
 - 用户可见发行物只有一个可执行文件：Windows `RelayBot.exe`，Linux `relaybot`。不要重新拆成多个用户可见 exe；host/runner/桌面壳通过 `--mode` 区分。
 
 # 开发与发布流程

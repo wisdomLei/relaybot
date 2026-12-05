@@ -1,0 +1,24 @@
+[Unit]
+Description=RelayBot local plugin runner
+Documentation=file:///opt/relaybot/README.txt
+After=relaybot.service
+Requires=relaybot.service
+
+[Service]
+Type=simple
+User=relaybot
+Group=relaybot
+WorkingDirectory=/opt/relaybot
+EnvironmentFile=-/etc/relaybot/runner.env
+ExecStart=/opt/relaybot/relaybot --mode=runner
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/relaybot/data /opt/relaybot/logs
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

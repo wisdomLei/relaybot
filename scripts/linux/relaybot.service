@@ -1,0 +1,25 @@
+[Unit]
+Description=RelayBot host
+Documentation=file:///opt/relaybot/README.txt
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=relaybot
+Group=relaybot
+WorkingDirectory=/opt/relaybot
+EnvironmentFile=-/etc/relaybot/host.env
+ExecStart=/opt/relaybot/relaybot --mode=host
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/relaybot/data /opt/relaybot/logs
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

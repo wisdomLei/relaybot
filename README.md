@@ -20,16 +20,14 @@ Golem Core 是微信适配器进程的子进程；宿主不管理 Core，启动�
 
 ## 仓库布局
 
-代码拆成三个平级仓库，本地放在同一个工作区里：
+代码拆成三个平级仓库：
 
-```text
-relaybot-workspace\
-  relaybot\           宿主：统一渠道模型、引擎、存储、扩展协议、管理面板（本仓库）
-  relaybot-adapters\  平台适配器：通过扩展协议以独立进程接入宿主
-  relaybot-plugins\   业务插件
-  relaybot-dev\       本机开发目录：可执行文件、数据目录、日志（不入库）
-  go.work             把三个模块组成一个 Go workspace
-```
+- **宿主仓库（本仓库）**：统一渠道模型、引擎、存储、扩展协议、管理面板。
+- **适配器仓库**：平台适配器，通过扩展协议以独立进程接入宿主。
+- **插件仓库**：业务插件，同样以独立进程接入。
+
+本地联调时可以把三个仓库放进同一个父目录，用 `go.work` 组成一个 Go workspace。
+父目录、可执行文件、数据目录和日志都只属于本机开发环境，不随任何仓库分发。
 
 依赖方向只有一个：适配器和插件依赖宿主的公开包（`channel`、`channel/protocol`、
 `channel/extension`），绝不 import 宿主的 `internal/...`。宿主不依赖适配器仓库，
@@ -107,9 +105,10 @@ relaybot\
   dist-release\              发行构建产物（本地生成，不入库）
 ```
 
-本地 `scripts\` 目录放构建与发布脚本（`build-release.ps1`、Linux unit 和安装
-脚本），已 gitignore，不随仓库分发。Golem Core 的接口文档不随仓库分发，以官方
-文档为准：<https://golem.apifox.cn>。
+仓库里的 `scripts\` 只放发布构建脚本：`build-release.ps1` 与 `scripts/linux/`
+下的安装脚本和 systemd unit，上面「构建」一节的发行构建命令直接使用它们。本机
+调试脚本和部署描述不入库。Golem Core 的接口文档不随仓库分发，以官方文档为准：
+<https://golem.apifox.cn>。
 
 微信侧的全部实现（Core 客户端、Core 进程管理、媒体解析、名称补全、扫码页）
 位于 `relaybot-adapters` 仓库的 `wechat/`。宿主通用代码不 import 任何适配器；
@@ -378,7 +377,8 @@ runner 侧：
 
 Linux 发行包带 `install.sh` 和两个 systemd unit（host/runner），安装到
 `/opt/relaybot`，环境变量在 `/etc/relaybot/*.env`。Windows 使用托盘壳管理进程。
-本机的构建/发布脚本放在 `scripts\`，已 gitignore，不随仓库分发。
+发布构建脚本随仓库分发（`scripts\build-release.ps1`）；本机部署脚本和部署描述
+不入库。
 
 ## 测试
 
