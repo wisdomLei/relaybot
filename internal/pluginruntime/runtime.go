@@ -667,8 +667,8 @@ func unscopeOutbound(id channel.ChannelID, outbound *channel.Outbound) {
 // caller is used only for audit and must have tools.call permission when it is
 // not empty (host-internal calls pass an empty caller).
 func (r *Runtime) CallTool(ctx context.Context, caller, qualified string, arguments json.RawMessage) (protocol.ToolResult, error) {
-	pluginID, toolName, ok := strings.Cut(strings.TrimSpace(qualified), ".")
-	if !ok || pluginID == "" || toolName == "" {
+	pluginID, toolName := r.splitQualified(strings.TrimSpace(qualified))
+	if pluginID == "" || toolName == "" {
 		return protocol.ToolResult{}, fmt.Errorf("%w: tool name must be <plugin>.<tool>", channel.ErrUnsupported)
 	}
 	arguments = normalizeJSON(arguments)
@@ -696,6 +696,44 @@ func (r *Runtime) CallTool(ctx context.Context, caller, qualified string, argume
 	_ = r.store.AddAudit(ctx, caller, "tool.call", pluginID+"."+toolName,
 		status+" schema="+string(descriptor.InputSchema))
 	return result, err
+}
+
+// splitQualified resolves "<pluginId>.<toolName>". Manifest ids and tool names
+// may both contain dots, so a plain first-dot split is wrong: "tool.box.lookup"
+// is plugin "tool.box" with tool "lookup", not plugin "tool". The longest
+// online plugin id whose remainder is one of its declared tools wins; when no
+// tool is declared, the longest online plugin prefix is used so the caller
+// still gets a precise not-found error; otherwise the first dot is the last
+// resort (an unknown plugin id, which reports unavailable as before).
+func (r *Runtime) splitQualified(qualified string) (pluginID, toolName string) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	declaredID, declaredTool := "", ""
+	onlineID, onlineTool := "", ""
+	for id, tools := range r.tools {
+		prefix := id + "."
+		if !strings.HasPrefix(qualified, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(qualified, prefix)
+		if rest == "" {
+			continue
+		}
+		if len(id) > len(onlineID) {
+			onlineID, onlineTool = id, rest
+		}
+		if _, declared := tools[rest]; declared && len(id) > len(declaredID) {
+			declaredID, declaredTool = id, rest
+		}
+	}
+	if declaredID != "" {
+		return declaredID, declaredTool
+	}
+	if onlineID != "" {
+		return onlineID, onlineTool
+	}
+	pluginID, toolName, _ = strings.Cut(qualified, ".")
+	return pluginID, toolName
 }
 
 // ListTools returns every online plugin's declared tools. Exclude is removed

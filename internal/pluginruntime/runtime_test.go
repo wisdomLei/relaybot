@@ -676,6 +676,76 @@ func TestCallToolValidatesArgumentsAgainstInputSchema(t *testing.T) {
 	}
 }
 
+// Manifest ids and tool names may contain dots, so "<plugin>.<tool>" cannot be
+// split at the first dot. The resolver must find the plugin id that actually
+// declares the tool.
+func TestCallToolResolvesDottedPluginAndToolNames(t *testing.T) {
+	runtime, _, _ := newTestRuntime(t)
+	dottedPlugin := &fakePlugin{id: "tool.box", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "tool.box",
+		Tools: []protocol.ToolDescriptor{{Name: "lookup"}},
+	}}
+	dottedTool := &fakePlugin{id: "toolbox", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "toolbox",
+		Tools: []protocol.ToolDescriptor{{Name: "a.b"}},
+	}}
+	runtime.PluginRegistered(dottedPlugin)
+	runtime.PluginRegistered(dottedTool)
+
+	if _, err := runtime.CallTool(context.Background(), "plugin:caller", "tool.box.lookup", nil); err != nil {
+		t.Fatalf("dotted plugin id: %v", err)
+	}
+	if len(dottedPlugin.toolCalls) != 1 || dottedPlugin.toolCalls[0] != "lookup" {
+		t.Fatalf("dotted plugin tool calls = %+v", dottedPlugin.toolCalls)
+	}
+	if _, err := runtime.CallTool(context.Background(), "plugin:caller", "toolbox.a.b", nil); err != nil {
+		t.Fatalf("dotted tool name: %v", err)
+	}
+	if len(dottedTool.toolCalls) != 1 || dottedTool.toolCalls[0] != "a.b" {
+		t.Fatalf("dotted tool calls = %+v", dottedTool.toolCalls)
+	}
+	// A tool the dotted plugin does not declare is a not-found, not an
+	// "unknown plugin" error from a first-dot split.
+	if _, err := runtime.CallTool(context.Background(), "plugin:caller", "tool.box.missing", nil); !errors.Is(err, channel.ErrNotFound) {
+		t.Fatalf("missing tool error = %v, want not found", err)
+	}
+}
+
+// "a.b.c" is ambiguous: plugin "a.b" with tool "c" and plugin "a" with tool
+// "b.c". The plugin that declares the tool wins; the longest declared id wins
+// when both do, and resolution follows the plugins that are online.
+func TestCallToolPrefersDeclaredToolOverLongestPrefix(t *testing.T) {
+	runtime, _, _ := newTestRuntime(t)
+	short := &fakePlugin{id: "a", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "a",
+		Tools: []protocol.ToolDescriptor{{Name: "b.c"}},
+	}}
+	long := &fakePlugin{id: "a.b", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "a.b",
+		Tools: []protocol.ToolDescriptor{{Name: "c"}},
+	}}
+	runtime.PluginRegistered(short)
+	runtime.PluginRegistered(long)
+
+	if _, err := runtime.CallTool(context.Background(), "plugin:caller", "a.b.c", nil); err != nil {
+		t.Fatalf("call a.b.c: %v", err)
+	}
+	if len(long.toolCalls) != 1 || long.toolCalls[0] != "c" {
+		t.Fatalf("long plugin tool calls = %+v", long.toolCalls)
+	}
+	if len(short.toolCalls) != 0 {
+		t.Fatalf("short plugin was called: %+v", short.toolCalls)
+	}
+
+	runtime.PluginRemoved(long)
+	if _, err := runtime.CallTool(context.Background(), "plugin:caller", "a.b.c", nil); err != nil {
+		t.Fatalf("call a.b.c after removal: %v", err)
+	}
+	if len(short.toolCalls) != 1 || short.toolCalls[0] != "b.c" {
+		t.Fatalf("short plugin tool calls = %+v", short.toolCalls)
+	}
+}
+
 // The chat-side approval path is gone: /bot keeps status and plugins, and /bot
 // pm is no longer a command the owner can use to grant anything.
 func TestBotCommandsWithoutChatSideApprovals(t *testing.T) {
