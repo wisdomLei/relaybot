@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"relaybot/channel"
+	"relaybot/internal/config"
 )
 
 // Per-conversation event ordering.
@@ -28,19 +29,29 @@ import (
 //   - deduplicates event ids held in the window.
 //
 // A lane that reaches the buffer limit rejects the event with
-// channel.ErrBackpressure, which the extension endpoint maps to 429.
+// channel.ErrBackpressure, which the extension endpoint maps to 429. A global
+// budget bounds the work buffered across every lane, so many conversations
+// cannot fill memory just because each lane stays under its own limit.
 
 const (
-	defaultSequenceWindow = 200 * time.Millisecond
-	maxSequenceWindow     = 500 * time.Millisecond
+	defaultSequenceWindow = config.DefaultSequenceWindowMs * time.Millisecond
+	maxSequenceWindow     = config.MaxSequenceWindowMs * time.Millisecond
 	laneBufferLimit       = 256
+	// globalBufferLimit caps events that are queued or being processed across
+	// all lanes. It is generous enough for bursts from many conversations while
+	// keeping the host's memory bounded.
+	globalBufferLimit = 4096
 )
 
 type sequencer struct {
-	mu      sync.Mutex
-	lanes   map[string]*lane
-	window  time.Duration
-	process func(channel.Event)
+	mu     sync.Mutex
+	lanes  map[string]*lane
+	window time.Duration
+	// queued counts events accepted by submit but not finished processing.
+	// It includes the event currently being handled by each lane worker.
+	queued      int
+	globalLimit int
+	process     func(channel.Event)
 }
 
 type lane struct {
@@ -61,9 +72,10 @@ type pendingEvent struct {
 
 func newSequencer(process func(channel.Event)) *sequencer {
 	return &sequencer{
-		lanes:   make(map[string]*lane),
-		window:  defaultSequenceWindow,
-		process: process,
+		lanes:       make(map[string]*lane),
+		window:      defaultSequenceWindow,
+		globalLimit: globalBufferLimit,
+		process:     process,
 	}
 }
 
@@ -119,12 +131,13 @@ func (s *sequencer) submit(event channel.Event) error {
 		current.running = true
 		go s.run(current)
 	}
-	if len(current.ready)+len(current.pending) >= laneBufferLimit {
+	if len(current.ready)+len(current.pending) >= laneBufferLimit || s.queued >= s.globalLimit {
 		s.mu.Unlock()
 		return channel.ErrBackpressure
 	}
 	if !sequenced {
 		current.ready = append(current.ready, event)
+		s.queued++
 		signal(current)
 		s.mu.Unlock()
 		return nil
@@ -150,6 +163,7 @@ func (s *sequencer) submit(event channel.Event) error {
 	current.pending = append(current.pending, pendingEvent{
 		event: event, sequence: sequence, arrival: time.Now(),
 	})
+	s.queued++
 	signal(current)
 	s.mu.Unlock()
 	return nil
@@ -178,6 +192,9 @@ func (s *sequencer) run(current *lane) {
 			current.ready = current.ready[1:]
 			s.mu.Unlock()
 			s.process(event)
+			s.mu.Lock()
+			s.queued--
+			s.mu.Unlock()
 			continue
 		}
 		if len(current.pending) > 0 {
@@ -198,6 +215,9 @@ func (s *sequencer) run(current *lane) {
 					}
 					s.mu.Unlock()
 					s.process(item.event)
+					s.mu.Lock()
+					s.queued--
+					s.mu.Unlock()
 				}
 				continue
 			}

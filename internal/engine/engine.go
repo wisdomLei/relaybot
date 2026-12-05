@@ -75,6 +75,10 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Engine {
 		pendingRecalls: make(map[string]pendingRecall),
 	}
 	order.sequence = newSequencer(order.processEvent)
+	// Load resolves the window from config/env (default 200ms, cap 500ms). A
+	// Config built by hand with a zero window flushes immediately, which keeps
+	// tests fast; deployments always go through config.Load.
+	order.sequence.setWindow(cfg.SequenceWindow)
 	return order
 }
 

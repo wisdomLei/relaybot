@@ -146,6 +146,41 @@ func TestSequencerRunsConversationsInParallel(t *testing.T) {
 	}
 }
 
+func TestSequencerRejectsWhenGlobalBufferIsFull(t *testing.T) {
+	release := make(chan struct{})
+	seq := newSequencer(func(channel.Event) { <-release })
+	seq.setWindow(0)
+	// A tiny global budget: each conversation stays well under its own lane
+	// limit, so only the shared quota can reject.
+	seq.globalLimit = 2
+
+	if err := seq.submit(sequenceEvent("g1", "room-a", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := seq.submit(sequenceEvent("g2", "room-b", "")); err != nil {
+		t.Fatal(err)
+	}
+	if err := seq.submit(sequenceEvent("g3", "room-c", "")); !errors.Is(err, channel.ErrBackpressure) {
+		t.Fatalf("submit error = %v, want backpressure", err)
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := seq.submit(sequenceEvent("g4", "room-d", ""))
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, channel.ErrBackpressure) {
+			t.Fatalf("submit error = %v, want nil or backpressure", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("global quota was not released after processing finished")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestSequencerRejectsWhenLaneIsFull(t *testing.T) {
 	release := make(chan struct{})
 	seq := newSequencer(func(channel.Event) { <-release })

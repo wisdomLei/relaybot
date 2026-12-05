@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestValidateBindAddress(t *testing.T) {
@@ -52,6 +53,7 @@ func clearEnv(t *testing.T) {
 		"RELAYBOT_EXT_LISTEN",
 		"RELAYBOT_EXT_ALLOWLIST",
 		"RELAYBOT_BIND_LAN",
+		"RELAYBOT_SEQUENCE_WINDOW_MS",
 	} {
 		t.Setenv(key, "")
 	}
@@ -110,6 +112,86 @@ func TestLoadFileValuesAndRelativeResolution(t *testing.T) {
 	}
 	if cfg.DBPath != filepath.Join(cfg.DataDir, "relaybot.db") {
 		t.Fatalf("DBPath = %q", cfg.DBPath)
+	}
+}
+
+func TestSequenceWindowDefaultsToDefaultWindow(t *testing.T) {
+	clearEnv(t)
+	cfg, err := LoadWith(LoadOptions{Root: t.TempDir()})
+	if err != nil {
+		t.Fatalf("LoadWith: %v", err)
+	}
+	if want := time.Duration(DefaultSequenceWindowMs) * time.Millisecond; cfg.SequenceWindow != want {
+		t.Fatalf("SequenceWindow = %v, want %v", cfg.SequenceWindow, want)
+	}
+}
+
+func TestSequenceWindowFromFileAndEnvOverride(t *testing.T) {
+	clearEnv(t)
+	root := t.TempDir()
+	writeConfigFile(t, root, `{"sequence_window_ms": 120}`)
+
+	cfg, err := LoadWith(LoadOptions{Root: root})
+	if err != nil {
+		t.Fatalf("LoadWith: %v", err)
+	}
+	if cfg.SequenceWindow != 120*time.Millisecond {
+		t.Fatalf("SequenceWindow = %v, want 120ms", cfg.SequenceWindow)
+	}
+
+	// The environment outranks the file.
+	t.Setenv(EnvSequenceWindowMs, "50")
+	cfg, err = LoadWith(LoadOptions{Root: root})
+	if err != nil {
+		t.Fatalf("LoadWith: %v", err)
+	}
+	if cfg.SequenceWindow != 50*time.Millisecond {
+		t.Fatalf("SequenceWindow = %v, want env 50ms", cfg.SequenceWindow)
+	}
+
+	// Zero is a valid value: it flushes immediately.
+	writeConfigFile(t, root, `{"sequence_window_ms": 0}`)
+	t.Setenv(EnvSequenceWindowMs, "")
+	cfg, err = LoadWith(LoadOptions{Root: root})
+	if err != nil {
+		t.Fatalf("LoadWith: %v", err)
+	}
+	if cfg.SequenceWindow != 0 {
+		t.Fatalf("SequenceWindow = %v, want 0", cfg.SequenceWindow)
+	}
+}
+
+func TestSequenceWindowInvalidValuesFallBackToDefault(t *testing.T) {
+	cases := []struct {
+		name     string
+		file     string
+		envValue string
+	}{
+		{name: "file above cap", file: `{"sequence_window_ms": 501}`},
+		{name: "file negative", file: `{"sequence_window_ms": -1}`},
+		{name: "file wrong type", file: `{"sequence_window_ms": "fast"}`},
+		{name: "env not a number", envValue: "fast"},
+		{name: "env above cap", envValue: "501"},
+		{name: "env negative", envValue: "-5"},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			clearEnv(t)
+			root := t.TempDir()
+			if testCase.file != "" {
+				writeConfigFile(t, root, testCase.file)
+			}
+			if testCase.envValue != "" {
+				t.Setenv(EnvSequenceWindowMs, testCase.envValue)
+			}
+			cfg, err := LoadWith(LoadOptions{Root: root})
+			if err != nil {
+				t.Fatalf("LoadWith: %v", err)
+			}
+			if want := time.Duration(DefaultSequenceWindowMs) * time.Millisecond; cfg.SequenceWindow != want {
+				t.Fatalf("SequenceWindow = %v, want default %v", cfg.SequenceWindow, want)
+			}
+		})
 	}
 }
 

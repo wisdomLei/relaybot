@@ -277,6 +277,7 @@ Windows 直接双击 `RelayBot.exe`。首次运行会弹出初始化页面，选
 | `RELAYBOT_SHUTDOWN_TOKEN` | 空 | 桌面壳用于调用 `POST /internal/shutdown`；空表示关闭该端点 |
 | `RELAYBOT_PLUGIN_RUNNER_URL` | 空 | 本机 runner 的回环地址；空表示不托管包 |
 | `RELAYBOT_PLUGIN_RUNNER_TOKEN` | 空 | 与 runner 的 `RELAYBOT_RUNNER_TOKEN` 相同 |
+| `RELAYBOT_SEQUENCE_WINDOW_MS` | `200` | 同一会话内乱序事件的重排窗口（毫秒），取值 0–500；非法值回退 200 |
 
 runner 侧：
 
@@ -288,9 +289,11 @@ runner 侧：
 | `RELAYBOT_RUNNER_DATA_DIR` | 插件私有数据根，默认 `data/plugins` |
 | `RELAYBOT_RUNNER_LOG_DIR` | runner 日志目录，默认 `logs/plugins` |
 
-配置文件 `relaybot.json` 支持 `data_dir`、`listen`、`log_dir`；优先级为环境变量 >
-配置文件 > 默认值，相对路径按配置文件所在目录解析。安装根判定：当前目录有
-`go.mod` 时用当前目录（源码运行），否则用可执行文件所在目录。
+配置文件 `relaybot.json` 支持 `data_dir`、`listen`、`log_dir`、
+`sequence_window_ms`；优先级为环境变量 > 配置文件 > 默认值，相对路径按配置文件
+所在目录解析。`sequence_window_ms` 取 0–500，0 表示不等待、按到达顺序立即处理，
+超出范围或类型不对时回退默认 200。安装根判定：当前目录有 `go.mod` 时用当前目录
+（源码运行），否则用可执行文件所在目录。
 
 ## 管理面板
 

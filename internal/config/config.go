@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -23,6 +24,18 @@ const (
 
 	// EnvConfig overrides the location of relaybot.json.
 	EnvConfig = "RELAYBOT_CONFIG"
+
+	// EnvSequenceWindowMs overrides the per-conversation reorder window in
+	// milliseconds. It outranks relaybot.json's sequence_window_ms.
+	EnvSequenceWindowMs = "RELAYBOT_SEQUENCE_WINDOW_MS"
+
+	// DefaultSequenceWindowMs is the reorder window used when neither the file
+	// nor the environment sets one, or when the configured value is invalid.
+	DefaultSequenceWindowMs = 200
+	// MaxSequenceWindowMs caps the reorder window: holding a message longer
+	// than this would break the "会话内有序" latency promise in
+	// docs/extension-protocol.md §6.
+	MaxSequenceWindowMs = 500
 
 	autoListenHost = "127.0.0.1"
 	autoPortStart  = 8090
@@ -63,6 +76,12 @@ type Config struct {
 	// overlay-network address. It is off by default: the panel and the extension
 	// protocol share one listener, so widening the bind address exposes both.
 	BindLAN bool
+	// SequenceWindow is how long per-conversation sequencing holds a sequenced
+	// event so it can be put in order. Load resolves it from
+	// RELAYBOT_SEQUENCE_WINDOW_MS, relaybot.json's sequence_window_ms, or
+	// DefaultSequenceWindowMs; values outside [0, MaxSequenceWindowMs] fall back
+	// to the default. Zero flushes immediately instead of waiting.
+	SequenceWindow time.Duration
 }
 
 // LoadOptions carries per-process overrides. Zero value reproduces the original
@@ -120,6 +139,26 @@ func LoadWith(opts LoadOptions) (Config, error) {
 	}
 	listenAddr = envString("RELAYBOT_LISTEN", listenAddr)
 
+	sequenceWindowMs := DefaultSequenceWindowMs
+	if len(fileCfg.SequenceWindowMs) > 0 {
+		if value, ok := parseSequenceWindow(fileCfg.SequenceWindowMs); ok {
+			sequenceWindowMs = value
+		} else {
+			slog.Warn("ignoring invalid sequence_window_ms in relaybot.json; using the default",
+				"value", string(fileCfg.SequenceWindowMs),
+				"defaultMs", DefaultSequenceWindowMs, "maxMs", MaxSequenceWindowMs)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv(EnvSequenceWindowMs)); raw != "" {
+		if value, err := strconv.Atoi(raw); err == nil && value >= 0 && value <= MaxSequenceWindowMs {
+			sequenceWindowMs = value
+		} else {
+			slog.Warn("ignoring invalid "+EnvSequenceWindowMs+"; using the default",
+				"value", raw, "defaultMs", DefaultSequenceWindowMs, "maxMs", MaxSequenceWindowMs)
+			sequenceWindowMs = DefaultSequenceWindowMs
+		}
+	}
+
 	cfg := Config{
 		Root:               root,
 		ConfigPath:         configPath,
@@ -140,6 +179,7 @@ func LoadWith(opts LoadOptions) (Config, error) {
 		PluginPackagesDir:  filepath.Join(dataDir, "packages", "plugins"),
 		AdapterPackagesDir: filepath.Join(dataDir, "packages", "adapters"),
 		AdapterDataDir:     filepath.Join(dataDir, "adapters"),
+		SequenceWindow:     time.Duration(sequenceWindowMs) * time.Millisecond,
 	}
 	if !cfg.UsesAutoListen() {
 		if err := ValidateBindAddress("RELAYBOT_LISTEN", cfg.ListenAddr, cfg.BindLAN); err != nil {
@@ -259,6 +299,23 @@ type fileConfig struct {
 	DataDir *string `json:"data_dir"`
 	Listen  *string `json:"listen"`
 	LogDir  *string `json:"log_dir"`
+	// SequenceWindowMs is kept raw so a wrong type falls back to the default
+	// with a warning instead of failing the whole config file.
+	SequenceWindowMs json.RawMessage `json:"sequence_window_ms"`
+}
+
+// parseSequenceWindow accepts a whole number of milliseconds in
+// [0, MaxSequenceWindowMs]. Anything else is invalid and the caller falls back
+// to DefaultSequenceWindowMs.
+func parseSequenceWindow(raw json.RawMessage) (int, bool) {
+	var value int
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return 0, false
+	}
+	if value < 0 || value > MaxSequenceWindowMs {
+		return 0, false
+	}
+	return value, true
 }
 
 func readFileConfig(path string, required bool) (fileConfig, error) {
