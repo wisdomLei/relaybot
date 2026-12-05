@@ -78,6 +78,9 @@ type Server struct {
 	pluginUninstaller PluginUninstaller
 	// pluginController installs packages and controls managed processes.
 	pluginController PluginController
+	// toolInvoker calls one plugin tool for the admin JSON endpoint. It is nil
+	// until the runtime wires it.
+	toolInvoker ToolInvoker
 	// adapterController installs adapter packages and controls their managed
 	// processes. It is nil when the host runs without a local runner.
 	adapterController AdapterController
@@ -216,6 +219,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /plugins/capabilities/approve", s.auth(s.handlePluginCapabilitiesApprove))
 	mux.HandleFunc("POST /plugins/{pluginId}/capabilities", s.auth(s.handlePluginCapabilityUpdate))
 	mux.HandleFunc("POST /plugins/{pluginId}/capabilities/revoke", s.auth(s.handlePluginCapabilitiesRevoke))
+	mux.HandleFunc("POST /api/plugins/{pluginId}/tools/{toolName}/invoke", s.auth(s.handlePluginToolInvoke))
 	mux.HandleFunc("POST /plugins/{pluginId}/settings", s.auth(s.handlePluginSettingsSave))
 	mux.HandleFunc("POST /plugins/{pluginId}/settings/clear", s.auth(s.handlePluginSettingsClear))
 	mux.HandleFunc("GET /access", s.auth(s.handleAccess))

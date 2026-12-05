@@ -672,6 +672,19 @@ func (r *Runtime) CallTool(ctx context.Context, caller, qualified string, argume
 	if pluginID == "" || toolName == "" {
 		return protocol.ToolResult{}, fmt.Errorf("%w: tool name must be <plugin>.<tool>", channel.ErrUnsupported)
 	}
+	return r.CallToolFor(ctx, caller, pluginID, toolName, arguments)
+}
+
+// CallToolFor invokes one plugin tool by explicit plugin id and tool name. It
+// is the unambiguous form behind the admin invoke endpoint, where both halves
+// arrive separately and a dotted tool name must not be re-parsed as a plugin
+// prefix. CallTool is the qualified-name form plugins use.
+func (r *Runtime) CallToolFor(ctx context.Context, caller, pluginID, toolName string, arguments json.RawMessage) (protocol.ToolResult, error) {
+	pluginID = strings.TrimSpace(pluginID)
+	toolName = strings.TrimSpace(toolName)
+	if pluginID == "" || toolName == "" {
+		return protocol.ToolResult{}, fmt.Errorf("%w: plugin id and tool name are required", channel.ErrUnsupported)
+	}
 	arguments = normalizeJSON(arguments)
 	r.mu.RLock()
 	session, online := r.sessions[pluginID]

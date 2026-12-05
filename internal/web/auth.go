@@ -83,7 +83,14 @@ func (s *Server) auth(next authedHandler) http.HandlerFunc {
 					return
 				}
 			}
-			if !security.EqualToken(r.FormValue("csrf"), session.CSRF) {
+			// JSON endpoints send the token in a header so the body stays one
+			// JSON document; HTML forms keep the hidden field. Both are checked
+			// against the same per-session value.
+			csrf := r.FormValue("csrf")
+			if csrf == "" {
+				csrf = r.Header.Get("X-CSRF-Token")
+			}
+			if !security.EqualToken(csrf, session.CSRF) {
 				http.Error(w, "csrf token mismatch", http.StatusForbidden)
 				return
 			}

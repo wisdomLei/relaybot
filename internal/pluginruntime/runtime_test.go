@@ -746,6 +746,40 @@ func TestCallToolPrefersDeclaredToolOverLongestPrefix(t *testing.T) {
 	}
 }
 
+// The admin invoke endpoint knows the plugin id and the tool name separately,
+// so it must not re-parse a dotted tool name as a plugin prefix. CallToolFor
+// reaches the named tool even when a longer plugin id would win the qualified
+// form.
+func TestCallToolForUsesExplicitPluginAndTool(t *testing.T) {
+	runtime, _, _ := newTestRuntime(t)
+	short := &fakePlugin{id: "a", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "a",
+		Tools: []protocol.ToolDescriptor{{Name: "b.c"}},
+	}}
+	long := &fakePlugin{id: "a.b", manifest: protocol.Manifest{
+		Kind: protocol.KindPlugin, ID: "a.b",
+		Tools: []protocol.ToolDescriptor{{Name: "c"}},
+	}}
+	runtime.PluginRegistered(short)
+	runtime.PluginRegistered(long)
+
+	if _, err := runtime.CallToolFor(context.Background(), "admin:owner", "a", "b.c", nil); err != nil {
+		t.Fatalf("CallToolFor a.b.c: %v", err)
+	}
+	if len(short.toolCalls) != 1 || short.toolCalls[0] != "b.c" {
+		t.Fatalf("explicit plugin tool calls = %+v", short.toolCalls)
+	}
+	if len(long.toolCalls) != 0 {
+		t.Fatalf("longer plugin was called: %+v", long.toolCalls)
+	}
+	if _, err := runtime.CallToolFor(context.Background(), "admin:owner", "a", "missing", nil); !errors.Is(err, channel.ErrNotFound) {
+		t.Fatalf("missing tool error = %v, want not found", err)
+	}
+	if _, err := runtime.CallToolFor(context.Background(), "admin:owner", "", "c", nil); !errors.Is(err, channel.ErrUnsupported) {
+		t.Fatalf("empty plugin id error = %v, want unsupported", err)
+	}
+}
+
 // The chat-side approval path is gone: /bot keeps status and plugins, and /bot
 // pm is no longer a command the owner can use to grant anything.
 func TestBotCommandsWithoutChatSideApprovals(t *testing.T) {

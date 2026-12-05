@@ -255,6 +255,10 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	runnerClient := pluginrunner.NewClient(cfg.PluginRunnerURL, cfg.PluginRunnerToken)
 	plugins.SetInstaller(cfg.PluginPackagesDir, runnerClient, hostURL, extServer.IssueStartToken)
 	panel.SetPluginController(pluginControl{runtime: plugins})
+	// POST /api/plugins/{id}/tools/{name}/invoke: administrators can exercise a
+	// plugin tool without a chat message. The runtime keeps schema validation
+	// and the tool.call audit; this adapter only supplies its live state.
+	panel.SetToolInvoker(adminToolInvoker{runtime: plugins, store: st})
 
 	// Adapters share the same local runner and package root, but have their own
 	// install records, private data directory and registration environment.

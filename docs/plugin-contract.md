@@ -597,8 +597,42 @@ try {
   字段 `uploadToken`（预览返回）。解包并写安装记录，不启动进程。
 - `POST /plugins/{id}/start|stop|restart`：委托给 runner。
 - `GET /plugins/{id}/logs?tail=200`：返回 runner 落盘的纯文本日志。
+- `POST /api/plugins/{id}/tools/{name}/invoke`：管理员 JSON 入口，在没有聊天
+  消息的情况下调用插件工具（排障与 E2E）。见 §11.2.1。
 
 启动按钮在 runner 未配置时置灰；包和离线安装记录仍然保留。
+
+#### 11.2.1 管理员工具调用
+
+`POST /api/plugins/{id}/tools/{name}/invoke` 是插件工具对外调用的另一条授权
+路径：调用者是管理员会话，不是聊天里的用户，也不是另一个插件。
+
+- 鉴权与其它面板 POST 相同（会话 cookie、同源检查、CSRF 令牌）。CSRF 令牌
+  可放在表单字段 `csrf`，也可放在 `X-CSRF-Token` 头；JSON 端点用头，请求体
+  保持单一 JSON 文档。
+- 请求体：`{"arguments": {...}}`，`application/json`，上限 1 MiB；空体等于
+  无参数，是否接受由工具的 `inputSchema` 决定。
+- 插件与工具名从路径分别取得，不再按 `<plugin>.<tool>` 重新切分，因此带点
+  的工具名或插件 id 不会被误解析。
+- 超时 30 秒，由端点自带；不沿用 2 分钟的派发 TTL。响应上限 1 MiB。
+- 成功：`{"ok":true,"result":{"content":[...],"structured":...}}`，与
+  `tools.call` 的 `ToolResult` 相同。
+- 失败：`{"ok":false,"error":{"code":"...","message":"..."}}`。
+
+| code | HTTP | 含义 |
+|---|---|---|
+| `invalid_request` | 400 | 请求体不是 JSON、超过 1 MiB，或缺少插件/工具名 |
+| `plugin_not_found` | 404 | 宿主没有这个插件（无安装记录，本进程也从未注册过） |
+| `plugin_offline` | 503 | 插件已知但当前不在线（包括调用过程中掉线） |
+| `tool_not_found` | 404 | 插件在线，但没有声明这个工具 |
+| `invalid_args` | 400 | 参数不符合工具的 `inputSchema` |
+| `timeout` | 504 | 30 秒内没有返回 |
+| `plugin_error` | 502 | 工具执行失败、结果超过 1 MiB，或会话错误 |
+
+审计沿用现有 `tool.call`：`actor` 为 `admin:<管理员账号>`，`subject` 为
+`<plugin>.<tool>`，`detail` 只记 `ok`/`error code=...` 与工具 schema；参数值
+从不写入审计。管理员入口不改变插件自己的权限判断：插件能调用哪些宿主服务、
+能访问哪些会话，仍由 §6 与访问名单决定。
 
 ### 11.3 runner
 
