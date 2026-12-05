@@ -59,7 +59,8 @@
   `errors.Is` / `errors.As`；429 的错误文本新增
   `(rate limited or backpressure)` 与 `retry after …` 字样。
 - 其它客户端方法（`Register`、`CallHost`、blob、`Unregister`）未改，仍返回原
-  文本错误；后续需要时可统一。
+  文本错误。本变更**不覆盖**这些方法；后续统一时另立变更单（C-00x），不要
+  认为它们已经类型化。
 
 ## 4. 适配器线改动
 
