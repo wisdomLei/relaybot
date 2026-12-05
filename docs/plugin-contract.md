@@ -292,6 +292,11 @@ ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字�
 宿主不做额外业务限流；适配器可以按平台限制拒绝。适配器负责把 mentions、
 quote、media 归一化成平台格式。
 
+发送是 at-most-once：失败时 `message.send` 返回错误（wire `code` 与可读
+`message`），宿主不落行、不排队、不补偿重发，重启后也不补发。重复可见性由
+插件自己负责——需要重试就在插件内重试，并依赖平台或适配器的幂等键。完整语义
+见 `docs/extension-protocol.md` §6「出站投递（at-most-once）」。
+
 ### 5.4 撤回
 
 `message.recall` 只接受 `{ "channelId", "messageId" }`，其中 `messageId` 是宿主消息
