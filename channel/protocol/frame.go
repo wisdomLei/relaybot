@@ -311,19 +311,31 @@ func sentinelForCode(code Code) error {
 	}[code]
 }
 
-// trimSentinelPrefix removes a leading "<sentinel>: " so the wire message and
+// trimSentinelPrefix removes a leading "<category>: " so the wire message and
 // the reconstructed error do not say the same thing twice. Messages without
 // the prefix (an adapter or plugin wrote its own text) are left untouched.
 func trimSentinelPrefix(message string, code Code) string {
-	sentinel := sentinelForCode(code)
-	if sentinel == nil {
+	prefix := sentinelPrefix(code)
+	if prefix == "" {
 		return message
 	}
-	if message == sentinel.Error() {
+	if message == prefix {
 		return ""
 	}
-	prefix := sentinel.Error() + ": "
-	return strings.TrimPrefix(message, prefix)
+	return strings.TrimPrefix(message, prefix+": ")
+}
+
+// sentinelPrefix is the error-text prefix a code carries: the sentinel text for
+// a host sentinel, and the code itself for internal, which has no sentinel but
+// is still reconstructed as "internal: …".
+func sentinelPrefix(code Code) string {
+	if sentinel := sentinelForCode(code); sentinel != nil {
+		return sentinel.Error()
+	}
+	if code == CodeInternal {
+		return string(CodeInternal)
+	}
+	return ""
 }
 
 // AsError converts a wire error back into a host sentinel error so callers can
@@ -334,7 +346,13 @@ func (e *Error) AsError() error {
 	}
 	sentinel := sentinelForCode(e.Code)
 	if sentinel == nil {
-		return errors.New(string(e.Code) + ": " + e.Message)
+		if e.Message == "" {
+			return errors.New(string(e.Code))
+		}
+		// Internal is reconstructed with its category prefix like a sentinel;
+		// trimSentinelPrefix keeps a host error that already crossed a wire
+		// from gaining a second "internal: " on every hop.
+		return errors.New(string(e.Code) + ": " + trimSentinelPrefix(e.Message, e.Code))
 	}
 	if e.Message == "" {
 		return sentinel

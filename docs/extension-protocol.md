@@ -220,7 +220,9 @@
 
 `message` 是可读文本，**不再重复 `code` 对应的类别前缀**（例如 `permission`
 错误的消息不会以 `channel permission denied:` 开头）；接收方必须按 `code`
-分支，不要匹配 `message` 文本。
+分支，不要匹配 `message` 文本。`internal` 同样如此：它没有哨兵错误，
+但重建时的 `internal: …` 前缀在每次经过 wire 时都会先被去掉，所以一个错误
+跨多次中继也不会叠加成 `internal: internal: …`。
 
 ### 登录命令
 

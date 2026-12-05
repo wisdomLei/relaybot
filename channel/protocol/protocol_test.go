@@ -526,6 +526,27 @@ func TestErrorRoundTripDoesNotRepeatSentinel(t *testing.T) {
 	}
 }
 
+// Internal errors have no sentinel, but they still round-trip through
+// "internal: …" when reconstructed. A plugin error that crosses two wire hops
+// (for example a script tool call) must not accumulate one prefix per hop.
+func TestInternalErrorRoundTripKeepsOnePrefix(t *testing.T) {
+	wire := FromError(errors.New("script: boom"))
+	if wire.Code != CodeInternal || wire.Message != "script: boom" {
+		t.Fatalf("wire error = %+v", wire)
+	}
+	first := wire.AsError()
+	if first.Error() != "internal: script: boom" {
+		t.Fatalf("restored error = %q", first.Error())
+	}
+	again := FromError(first)
+	if again.Message != "script: boom" {
+		t.Fatalf("second wire message = %q", again.Message)
+	}
+	if second := again.AsError(); second.Error() != first.Error() {
+		t.Fatalf("second restore = %q, want %q", second.Error(), first.Error())
+	}
+}
+
 func TestResultFrame(t *testing.T) {
 	receipt := channel.Receipt{
 		Messages: []channel.MessageRef{
