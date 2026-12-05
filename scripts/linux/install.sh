@@ -15,6 +15,14 @@ HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 install -d -m 0755 "$ROOT"
 install -m 0755 "$HERE/relaybot" "$ROOT/relaybot"
 
+# 许可文本随发行包分发，安装到程序目录旁边。
+install -m 0644 "$HERE/LICENSE" "$ROOT/LICENSE"
+install -m 0644 "$HERE/THIRD_PARTY_NOTICES.md" "$ROOT/THIRD_PARTY_NOTICES.md"
+install -d -m 0755 "$ROOT/licenses"
+cp -R "$HERE/licenses/." "$ROOT/licenses/"
+chown -R root:root "$ROOT/licenses"
+chmod -R a+rX "$ROOT/licenses"
+
 if ! id relaybot >/dev/null 2>&1; then
     if command -v useradd >/dev/null 2>&1; then
         useradd --system --home "$ROOT" --shell /usr/sbin/nologin relaybot

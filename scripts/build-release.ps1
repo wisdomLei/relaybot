@@ -22,10 +22,14 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
     $oldGoos = $env:GOOS
     $oldGoarch = $env:GOARCH
     $oldCgo = $env:CGO_ENABLED
+    $oldWork = $env:GOWORK
     try {
         $env:GOOS = $Goos
         $env:GOARCH = $Goarch
         $env:CGO_ENABLED = "0"
+        # 发行包只按本仓库 go.mod/go.sum 解析依赖；忽略上层 go.work 里
+        # 联调用的版本覆盖，保证同一提交构建结果可复现，也与许可清单一致。
+        $env:GOWORK = "off"
         $ldflags = "-s -w -X relaybot/internal/web.panelVersion=$Version"
         if ($WindowsGui) {
             $ldflags = "$ldflags -H windowsgui"
@@ -43,7 +47,65 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
         $env:GOOS = $oldGoos
         $env:GOARCH = $oldGoarch
         $env:CGO_ENABLED = $oldCgo
+        $env:GOWORK = $oldWork
     }
+}
+
+# 从 go.mod 的直接与间接依赖抓取许可文本，按模块路径和版本放入
+# licenses/<module>@<version>/。不使用手工副本，构建机只要能从模块缓存或
+# 代理取到依赖就能复现。
+function Copy-ModuleLicenses([string]$Destination) {
+    $modules = @()
+    Push-Location $root
+    try {
+        $oldWork = $env:GOWORK
+        $env:GOWORK = "off"
+        try {
+            & go mod download
+            if ($LASTEXITCODE -ne 0) {
+                throw "go mod download failed"
+            }
+            $goMod = & go mod edit -json | ConvertFrom-Json
+            foreach ($require in $goMod.Require) {
+                $row = & go list -m -f '{{.Path}}|{{.Version}}|{{.Dir}}' $require.Path
+                if ($LASTEXITCODE -ne 0 -or -not $row) {
+                    throw "cannot resolve module $($require.Path)"
+                }
+                $modules += $row
+            }
+        } finally {
+            $env:GOWORK = $oldWork
+        }
+    } finally {
+        Pop-Location
+    }
+
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $count = 0
+    foreach ($row in $modules) {
+        $path, $version, $dir = $row.Split('|')
+        if (-not $path -or -not $dir) {
+            throw "cannot resolve module for '$row'"
+        }
+        if (-not (Test-Path -LiteralPath $dir)) {
+            throw "module directory missing for $path $version"
+        }
+        $files = Get-ChildItem -LiteralPath $dir -File |
+            Where-Object { $_.Name -match '^(LICEN[CS]E|COPYING|NOTICE)' }
+        if (-not $files) {
+            throw "no license file found for $path $version"
+        }
+        $moduleDir = Join-Path $Destination ("$path@$version")
+        New-Item -ItemType Directory -Path $moduleDir -Force | Out-Null
+        foreach ($file in $files) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $moduleDir $file.Name)
+            $count++
+        }
+    }
+    if ($count -eq 0) {
+        throw "no third-party license files were collected"
+    }
+    Write-Host "Collected $count third-party license file(s) into $Destination"
 }
 
 function Write-Text([string]$Path, [string]$Text) {
@@ -70,6 +132,9 @@ function Get-Sha256([string]$Path) {
 }
 
 Reset-Dir $stageRoot
+
+$licensesSource = Join-Path $stageRoot "licenses"
+Copy-ModuleLicenses $licensesSource
 
 $windowsReadme = @"
 RelayBot $Version（Windows x64）
@@ -108,6 +173,9 @@ $winApp = Join-Path $winDir "RelayBot"
 New-Item -ItemType Directory -Path $winApp -Force | Out-Null
 Build-Exe "windows" "amd64" (Join-Path $winApp "RelayBot.exe") $true
 Write-Text (Join-Path $winApp "README.txt") $windowsReadme
+Copy-Item -Path (Join-Path $root "LICENSE") -Destination $winApp
+Copy-Item -Path (Join-Path $root "THIRD_PARTY_NOTICES.md") -Destination $winApp
+Copy-Item -Path $licensesSource -Destination (Join-Path $winApp "licenses") -Recurse
 $winZip = Join-Path $OutDir "RelayBot-$Version-windows-amd64.zip"
 if (Test-Path $winZip) { Remove-Item -LiteralPath $winZip -Force }
 Compress-Archive -Path $winApp -DestinationPath $winZip -CompressionLevel Optimal
@@ -117,22 +185,46 @@ $linuxApp = Join-Path $linuxDir "relaybot"
 New-Item -ItemType Directory -Path $linuxApp -Force | Out-Null
 Build-Exe "linux" "amd64" (Join-Path $linuxApp "relaybot") $false
 Write-Text (Join-Path $linuxApp "README.txt") $linuxReadme
+Copy-Item -Path (Join-Path $root "LICENSE") -Destination $linuxApp
+Copy-Item -Path (Join-Path $root "THIRD_PARTY_NOTICES.md") -Destination $linuxApp
+Copy-Item -Path $licensesSource -Destination (Join-Path $linuxApp "licenses") -Recurse
 Copy-Item -Path (Join-Path $PSScriptRoot "linux\install.sh") -Destination $linuxApp
 Copy-Item -Path (Join-Path $PSScriptRoot "linux\relaybot.service") -Destination (Join-Path $linuxApp "relaybot.service")
 Copy-Item -Path (Join-Path $PSScriptRoot "linux\relaybot-runner.service") -Destination (Join-Path $linuxApp "relaybot-runner.service")
 $tarPath = Join-Path $OutDir "RelayBot-$Version-linux-amd64.tar.gz"
-$gnuTar = (Get-Command tar -ErrorAction SilentlyContinue).Source
-$tarOk = $false
-if ($gnuTar) {
-    # GNU tar can force POSIX modes on Windows and accepts an absolute -f path
-    # with --force-local. bsdtar (in System32) does not have these options.
-    & $gnuTar --force-local "--mode=u+rwx,go+rx" --owner=0 --group=0 -C $linuxDir -czf $tarPath "relaybot"
-    $tarOk = $LASTEXITCODE -eq 0
+# 只有 GNU tar 能在 Windows 上按 POSIX 模式打包；System32 的 bsdtar 会把
+# install.sh 和主程序打成不可执行。优先找 Git for Windows 自带的 GNU tar。
+function Find-GnuTar {
+    $candidates = @()
+    $cmd = Get-Command tar -ErrorAction SilentlyContinue
+    if ($cmd) { $candidates += $cmd.Source }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles "Git\usr\bin\tar.exe")
+    }
+    if ($env:LOCALAPPDATA) {
+        $candidates += (Join-Path $env:LOCALAPPDATA "Programs\Git\usr\bin\tar.exe")
+    }
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        $version = & $candidate --version 2>$null | Select-Object -First 1
+        if ($version -match "GNU tar") { return $candidate }
+    }
+    return $null
 }
-if (-not $tarOk) {
-    $tarExe = Join-Path $env:SystemRoot "System32\tar.exe"
-    & $tarExe -C $linuxDir -czf $tarPath "relaybot"
+$gnuTar = Find-GnuTar
+if (-not $gnuTar) {
+    throw "GNU tar not found; the Linux tarball needs it to mark install.sh and relaybot executable"
+}
+# GNU tar can force POSIX modes on Windows and accepts an absolute -f path
+# with --force-local. bsdtar (in System32) does not have these options.
+# gzip lives next to tar, so put that directory on PATH for the call.
+$oldPath = $env:PATH
+$env:PATH = (Split-Path -Parent $gnuTar) + ";" + $oldPath
+try {
+    & $gnuTar --force-local "--mode=u+rwx,go+rx" --owner=0 --group=0 -C $linuxDir -czf $tarPath "relaybot"
     if ($LASTEXITCODE -ne 0) { throw "tar failed" }
+} finally {
+    $env:PATH = $oldPath
 }
 
 $checksums = @()

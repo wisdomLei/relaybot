@@ -377,8 +377,9 @@ runner 侧：
 
 Linux 发行包带 `install.sh` 和两个 systemd unit（host/runner），安装到
 `/opt/relaybot`，环境变量在 `/etc/relaybot/*.env`。Windows 使用托盘壳管理进程。
-发布构建脚本随仓库分发（`scripts\build-release.ps1`）；本机部署脚本和部署描述
-不入库。
+两个发行包都带 `LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `licenses/`（每个依赖模块
+按 `模块路径@版本` 一份许可文本，构建时从模块缓存抓取）。发布构建脚本随仓库分发
+（`scripts\build-release.ps1`）；本机部署脚本和部署描述不入库。
 
 ## 测试
 
