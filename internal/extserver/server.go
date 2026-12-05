@@ -420,6 +420,14 @@ func (s *Server) handleEvents(writer http.ResponseWriter, request *http.Request)
 			for _, key := range keys[index:] {
 				s.releaseEvent(key)
 			}
+			if errors.Is(err, channel.ErrBackpressure) {
+				// 429 is the retry signal the protocol promises: the adapter
+				// must back off and resubmit rather than drop the event.
+				writer.Header().Set("Retry-After", "1")
+				writeError(writer, http.StatusTooManyRequests,
+					"host ingest queue is full; retry after a short backoff")
+				return
+			}
 			writeError(writer, http.StatusServiceUnavailable, "host rejected the event: "+err.Error())
 			return
 		}

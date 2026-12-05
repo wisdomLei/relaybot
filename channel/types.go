@@ -233,6 +233,11 @@ type EventSink interface {
 	Submit(context.Context, Event) error
 }
 
+// ErrBackpressure is returned by an EventSink whose ingest queue is full. The
+// extension endpoint maps it to 429 so the adapter retries with a backoff
+// instead of dropping the event.
+var ErrBackpressure = errors.New("event sink is at capacity")
+
 type EventSource interface {
 	Run(context.Context, EventSink) error
 }

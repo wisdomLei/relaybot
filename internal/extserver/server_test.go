@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -282,6 +283,43 @@ func TestEventsAreDeliveredAndDeduplicated(t *testing.T) {
 	wrongChannel.ChannelID = "qq:bot"
 	if err := session.SubmitEvents(context.Background(), []channel.Event{wrongChannel}); err == nil {
 		t.Fatal("event for an unregistered channel was accepted")
+	}
+}
+
+// A full ingest queue is reported as 429 with Retry-After, the retry signal
+// the protocol promises, and the dedupe claim is released so a resubmission of
+// the same event is accepted once the host has room again.
+func TestEventBackpressureReturns429AndReleasesDedupe(t *testing.T) {
+	f := newFixture(t, time.Second)
+	session := f.register(t, testManifest("wechat", "wechat:default"))
+	event := channel.Event{
+		ID:         "evt_pressure",
+		ChannelID:  "wechat:default",
+		Type:       channel.EventMessageCreated,
+		OccurredAt: time.Now(),
+		Conversation: channel.Conversation{
+			ChannelID: "wechat:default", ID: "room@chatroom", ChatType: channel.ChatGroup,
+		},
+		Sender:  channel.Actor{ChannelID: "wechat:default", ID: "wxid_a"},
+		Message: &channel.Message{Ref: channel.MessageRef{ChannelID: "wechat:default", ID: "m1"}},
+	}
+
+	f.sink.mu.Lock()
+	f.sink.err = channel.ErrBackpressure
+	f.sink.mu.Unlock()
+	err := session.SubmitEvents(context.Background(), []channel.Event{event})
+	if err == nil || !strings.Contains(err.Error(), "429") {
+		t.Fatalf("backpressure error = %v, want HTTP 429", err)
+	}
+
+	f.sink.mu.Lock()
+	f.sink.err = nil
+	f.sink.mu.Unlock()
+	if err := session.SubmitEvents(context.Background(), []channel.Event{event}); err != nil {
+		t.Fatalf("resubmission after backpressure: %v", err)
+	}
+	if got := len(f.sink.snapshot()); got != 1 {
+		t.Fatalf("delivered %d events after retry, want 1", got)
 	}
 }
 

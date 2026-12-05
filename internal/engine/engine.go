@@ -59,6 +59,7 @@ type Engine struct {
 	names          NameEnqueuer
 	nameResolvers  map[channel.ChannelID]NameEnqueuer
 	blobs          channel.BlobStore
+	sequence       *sequencer
 	logger         *slog.Logger
 }
 
@@ -66,12 +67,22 @@ func New(cfg config.Config, st *store.Store, logger *slog.Logger) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Engine{
+	order := &Engine{
 		cfg: cfg, store: st,
 		logger:         logger.With("component", "engine"),
 		accounts:       make(map[channel.ChannelID]AccountProvider),
 		nameResolvers:  make(map[channel.ChannelID]NameEnqueuer),
 		pendingRecalls: make(map[string]pendingRecall),
+	}
+	order.sequence = newSequencer(order.processEvent)
+	return order
+}
+
+// SetSequenceWindow changes how long sequenced events are held before they are
+// flushed in order. It is clamped to [0, 500ms]; zero flushes immediately.
+func (e *Engine) SetSequenceWindow(window time.Duration) {
+	if e.sequence != nil {
+		e.sequence.setWindow(window)
 	}
 }
 
@@ -213,29 +224,54 @@ func (s engineSink) Submit(_ context.Context, event channel.Event) error {
 
 // SubmitEvent accepts one event from any source: the in-process adapter stream
 // or an extension session's POST /events batch. Message handling must not run
-// on the HTTP request context, which ends as soon as the batch is acknowledged;
-// dispatch already detaches into its own goroutine.
+// on the HTTP request context, which ends as soon as the batch is acknowledged,
+// so every conversation-scoped event goes through the sequencer, whose worker
+// owns processing. Account status is cheap last-writer-wins state and is applied
+// inline.
+//
+// The return value tells the caller whether the host accepted the event:
+// channel.ErrBackpressure means the per-conversation queue is full and the
+// extension endpoint answers 429.
 func (e *Engine) SubmitEvent(event channel.Event) error {
 	if event.Type == channel.EventAccountStatus {
-		if event.Account != nil {
-			e.status.Set(event.ChannelID, *event.Account)
-			e.logger.Debug("channel account status",
-				"channel", event.ChannelID, "state", event.Account.State, "reason", event.Account.Reason)
-		}
+		e.applyAccountStatus(event)
 		return nil
+	}
+	if e.sequence != nil {
+		return e.sequence.submit(event)
+	}
+	e.processEvent(event)
+	return nil
+}
+
+func (e *Engine) applyAccountStatus(event channel.Event) {
+	if event.Account == nil {
+		return
+	}
+	e.status.Set(event.ChannelID, *event.Account)
+	e.logger.Debug("channel account status",
+		"channel", event.ChannelID, "state", event.Account.State, "reason", event.Account.Reason)
+}
+
+// processEvent runs one conversation-scoped event on the sequencer's worker:
+// recall bookkeeping or message ingest. It must stay synchronous so a lane's
+// events are applied in the order the sequencer chose.
+func (e *Engine) processEvent(event channel.Event) {
+	if event.Type == channel.EventAccountStatus {
+		e.applyAccountStatus(event)
+		return
 	}
 	if event.Type == channel.EventMessageRecalled {
 		e.recordRecall(event)
-		return nil
+		return
 	}
 	incoming, ok := inboundFromEvent(event)
 	if !ok {
-		return nil
+		return
 	}
 	e.scopeInbound(&incoming)
 	e.resolveTrigger(context.Background(), &incoming)
 	e.dispatch(incoming)
-	return nil
 }
 
 // resolveTrigger computes the dispatch view and records the one plugin a
@@ -411,45 +447,46 @@ func (e *Engine) SetBlobStore(blobs channel.BlobStore) {
 // Go: 每个事件起一个 goroutine，调用方（SSE 读循环）立即返回。goroutine
 // 里用独立的 context.Background() + WithTimeout，是因为调用方传入的 ctx
 // 属于那条 SSE 连接——重连时它会被取消，不能让它连带取消正在处理的消息。
+// dispatch ingests one message and delivers it to plugins. It runs on the
+// sequencer's per-conversation worker, so it must stay synchronous: a
+// goroutine here would let the next event overtake this one.
 func (e *Engine) dispatch(incoming Inbound) {
 	conversation := incoming.SenderID
 	if incoming.RoomID != "" {
 		conversation = incoming.RoomID
 	}
-	go func() {
-		ingestCtx, ingestCancel := context.WithTimeout(context.Background(), time.Minute)
-		defer ingestCancel()
-		ingested, keep, err := e.ingest(ingestCtx, incoming)
-		if err != nil {
-			e.logger.Error("message ingest failed", "conversation", conversation, "error", err)
-			_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
-			return
+	ingestCtx, ingestCancel := context.WithTimeout(context.Background(), time.Minute)
+	defer ingestCancel()
+	ingested, keep, err := e.ingest(ingestCtx, incoming)
+	if err != nil {
+		e.logger.Error("message ingest failed", "conversation", conversation, "error", err)
+		_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
+		return
+	}
+	if ingested.id > 0 {
+		e.flushPendingRecall(ingested.message, ingested.id)
+	}
+	if !keep {
+		return
+	}
+	if incoming.IsBotCommand {
+		if e.botCommand != nil {
+			e.botCommand(ingestCtx, dispatch.BotCommand{
+				ChannelID:      incoming.ChannelID,
+				ConversationID: conversation,
+				ChatType:       channel.ChatType(incoming.ChatType),
+				SenderID:       incoming.SenderID,
+				Command:        incoming.BotCommand,
+			})
 		}
-		if ingested.id > 0 {
-			e.flushPendingRecall(ingested.message, ingested.id)
-		}
-		if !keep {
-			return
-		}
-		if incoming.IsBotCommand {
-			if e.botCommand != nil {
-				e.botCommand(ingestCtx, dispatch.BotCommand{
-					ChannelID:      incoming.ChannelID,
-					ConversationID: conversation,
-					ChatType:       channel.ChatType(incoming.ChatType),
-					SenderID:       incoming.SenderID,
-					Command:        incoming.BotCommand,
-				})
-			}
-			return
-		}
-		if incoming.WakeReason == "" || e.deliver == nil {
-			return
-		}
-		delivery := e.deliveryView(incoming, ingested)
-		delivery.Quote = e.inlineQuoteMedia(ingestCtx, delivery.Quote)
-		e.deliver(ingestCtx, delivery)
-	}()
+		return
+	}
+	if incoming.WakeReason == "" || e.deliver == nil {
+		return
+	}
+	delivery := e.deliveryView(incoming, ingested)
+	delivery.Quote = e.inlineQuoteMedia(ingestCtx, delivery.Quote)
+	e.deliver(ingestCtx, delivery)
 }
 
 // quoteInlineLimit is the total quoted-message media size the host inlines for
