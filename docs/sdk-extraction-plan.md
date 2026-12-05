@@ -216,7 +216,7 @@ step 3 后适配器仍能用旧 workspace 构建，直到 step 4 才真正切断
 ```text
 <repo>/                 # module github.com/<org>/<repo>        （宿主）
   sdk/                  # module github.com/<org>/<repo>/sdk    （公开）
-  adapters/             # 合并后可直接放在宿主 module 下，或保留独立 module
+  adapters/             # 保留独立 module（已定）
   plugins/
   go.work
 ```
@@ -263,11 +263,11 @@ step 3 后适配器仍能用旧 workspace 构建，直到 step 4 才真正切断
 
 ## 12. 待决问题（需要项目负责人拍板）
 
-1. SDK module path 的 org/repo 最终是什么？建议 `github.com/relaybot/relaybot/sdk`。
-2. SDK 是留在宿主仓库的嵌套 module，还是最终独立仓库？（本文按嵌套 module 设计；
-   独立仓库只是多一次 `git filter` 搬迁，module path 不变。）
-3. 适配器是否也并入 monorepo 的宿主 module，还是保留独立 module？影响 step 7 的
-   目录结构，不影响 SDK 路径。
-4. 是否接受 `sdk/channel/...` 这种长路径（换取零标识符改动），还是趁迁出时改短名？
-   本文推荐前者。
-5. `sdk/plugin` 的文档快照用中文还是中英双语？插件线现有规范是中文。
+2026-12-06 项目负责人已定 2–5；1 待 owner 定，定了才动 step 1。
+
+1. **[待定]** SDK module path 的 org/repo 最终是什么？建议 `github.com/relaybot/relaybot/sdk`。
+   这是公开身份，改一次代价最大。
+2. **[已定]** 留在宿主仓库做嵌套 module，不独立仓库；tag `sdk/v0.1.0`，与 monorepo 方案一致。
+3. **[已定]** 适配器保留独立 module 并入 monorepo，不并进宿主 module；三个 module 的边界保持。
+4. **[已定]** 接受 `sdk/channel/...` 长路径，换零标识符改动，迁移风险最小。
+5. **[已定]** `sdk/plugin` 文档中文为主；`relaybot.d.ts` 注释用英文，类型名与运行时保持一致；不强制双语。
