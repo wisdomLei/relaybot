@@ -634,6 +634,22 @@ try {
 从不写入审计。管理员入口不改变插件自己的权限判断：插件能调用哪些宿主服务、
 能访问哪些会话，仍由 §6 与访问名单决定。
 
+**这两套 code 不是同一套。** 上表是管理员 API 层自己的错误码，只描述「这次
+调用为什么没成功」；脚本里看到的 `err.code`（§11.1.1，`permission_denied`、
+`quota_exceeded`、`timeout`、`network_blocked`、`invalid_args`、`internal`）
+是脚本沙箱给插件的分类。二者同名不代表同义，`plugin_error` 也不能当作
+`err.code` 使用。对应关系：
+
+| 插件侧情况 | 管理员端点呈现 |
+|---|---|
+| 工具抛错、脚本 `err.code` 为 `internal` / `permission_denied` / `quota_exceeded` / `network_blocked` | `plugin_error` 502（错误文本里带有插件自己的说明，但没有稳定的脚本 code 字段） |
+| 脚本 `err.code` 为 `timeout`，或运行超过 30 秒 | `timeout` 504 |
+| 管理员端点返回 `invalid_args` 400 | 宿主的 `inputSchema` 校验未通过，不是脚本抛出的 `invalid_args` |
+| 工具不存在、插件离线、插件未知 | 分别是 `tool_not_found`、`plugin_offline`、`plugin_not_found`，脚本侧没有对应 code |
+
+需要按脚本分类分支的调用方，应在插件内部处理并返回结构化结果；管理员端点只
+保证上表这七种码。
+
 ### 11.3 runner
 
 `relaybot-plugin-runner` 是独立二进制（本仓库 `cmd/relaybot-plugin-runner`），
