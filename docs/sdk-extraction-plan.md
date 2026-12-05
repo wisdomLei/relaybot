@@ -16,7 +16,7 @@ C-002 最新提交 `feba9b6`（脚本错误码、semver、契约文档已落地�
 3. 依赖方向：宿主 module `require` SDK（本地用 `replace ./sdk` / go.work），SDK 的
    `go.mod` 不依赖宿主任何包。现在三个包本来就不 import 宿主内部包，方向调整是纯
    模块边界工作，不需要重构代码。
-4. 两个官方适配器现在只 import 这三个包（20 个文件），改造后可以做到只依赖公开
+4. 两个官方适配器现在只 import 这三个包（21 个文件），改造后可以做到只依赖公开
    SDK；但它们目前依赖 `go.work` 才能编译（`go.mod` 没有 `require relaybot`），
    这是迁移时必须一并修掉的隐患。
 5. 插件侧 JS 运行时保持宿主内部；SDK 里增加 `sdk/plugin/` 资产包：TypeScript
@@ -38,9 +38,10 @@ C-002 最新提交 `feba9b6`（脚本错误码、semver、契约文档已落地�
 - `channel/`、`channel/protocol/`、`channel/extension/` 三个包**没有** import 任何
   `relaybot/internal/...`；依赖方向本来就是 internal → channel → 标准库。因此迁出
   不需要拆类型或解环，只需要移动目录并改 import path。
-- 适配器引用：`relaybot-adapters` 共 20 个文件 import 上述三个包（两个适配器主体、
-  `internal/extsession`、两个 `cmd` 入口及测试），没有任何 `relaybot/internal/...`
-  引用。`relaybot-adapters/go.mod` 没有 `require relaybot`，完全靠 go.work 解析。
+- 适配器引用：`relaybot-adapters` 共 21 个文件、32 行 import 上述三个包（两个适配器
+  主体与 `names` 11 个文件、两个 `cmd` 入口及测试 6 个、`internal/extsession`
+  4 个），没有任何 `relaybot/internal/...` 或其它 `relaybot/` 包引用。
+  `relaybot-adapters/go.mod` 没有 `require relaybot`，完全靠 go.work 解析。
 - 插件仓库只有 `probe`、`qqprobe` 两个 Go 探针 import `channel/extension` /
   `channel/protocol`；JS 插件运行在 runner 内，不 import 宿主 Go 包。
 - C-002 已让以下内容进入“稳定面”，SDK 可以直接暴露：脚本 `err.code` 固定集合、
@@ -87,7 +88,7 @@ relaybot/                      # 宿主 module：github.com/relaybot/relaybot
 └── docs/...
 ```
 
-保留 `channel/...` 相对路径的理由：宿主 62 个文件、适配器 20 个文件里都是
+保留 `channel/...` 相对路径的理由：宿主 62 个文件、适配器 21 个文件里都是
 `channel.Event`、`protocol.Manifest` 这类标识符；只替换 import path 可以把风险控制
 在“机械替换”，避免把几百处 `channel.` 改成新包名。公开命名略长，但换来一次到位、
 可回滚的迁移。若以后想要 `sdk.Event` 这类更短的名字，只能在 v2 做，因此现在就要接受
@@ -131,7 +132,7 @@ module、宿主把内部类型嵌入 SDK 接口。CI 用 `go list -deps` 双向�
 | `relaybot-adapters/go.mod` | 增加 `require .../sdk v0.1.0`；工作区内加 `replace => ../relaybot/sdk` |
 | 两个适配器主体（`wechat-on-golem-adapter`、`qq-on-onebot-adapter`） | 11 个文件改 import 前缀，无逻辑改动 |
 | `internal/extsession`（holder/supervisor/blob 及测试） | 4 个文件改 import 前缀；它本身是对 `extension.Session` 的封装，继续只用公开接口 |
-| `cmd/wechat-on-golem-adapter`、`cmd/qq-on-onebot-adapter` | 入口与测试共 5 个文件改 import 前缀 |
+| `cmd/wechat-on-golem-adapter`、`cmd/qq-on-onebot-adapter` | 入口与测试共 6 个文件改 import 前缀 |
 | 测试 | 同上；测试里用到的 `protocol` 构造器都在公开包里 |
 
 现有适配器只用到：`extension.Client/Register/Session.Run`、Send/Recall/Manage/
@@ -198,7 +199,7 @@ JS 运行时（`internal/scriptplugin`、runner）保持宿主内部，SDK 只�
 | 0. 决策 | 项目负责人定 module path（见 10）、是否嵌套 module、SDK 首发版本 | 记录在变更单；后续步骤不再改路径 |
 | 1. 宿主先出接口 | 新建 `sdk/` module；`git mv` 三个包；`go.work` 加 `./sdk`；宿主 62 个文件改 import；宿主 `go.mod` 加 require+replace | `git diff` 仅移动文件与 import 行；`gofmt`、`go vet ./...`、`go test ./...` 全绿；宿主二进制冒烟启动 |
 | 2. 方向校验 | 加 CI 检查：SDK `go list -deps` 不含宿主；`GOWORK=off` 下宿主可只用本地 replace 构建 | 两条 CI 任务通过 |
-| 3. 适配器改依赖 | 适配器 20 个文件改 import；go.mod 加 require+replace；去掉对 go.work 的隐式依赖 | 5.2 的验收全部通过；两个适配器真实联调 |
+| 3. 适配器改依赖 | 适配器 21 个文件改 import；go.mod 加 require+replace；去掉对 go.work 的隐式依赖 | 5.2 的验收全部通过；两个适配器真实联调 |
 | 4. 删内部直连 | 适配器/插件仓库 CI 强制 `GOWORK=off`；清理发布脚本里的宿主路径假设 | 干净环境只有 SDK 也能构建适配器 |
 | 5. 插件资产 | 增加 `sdk/plugin/` 的 d.ts、schema、limits 生成与文档快照 | 样例插件通过 `tsc`；limits 生成物与 Go 常量 diff 为空 |
 | 6. 首发与锁定 | 打 `sdk/v0.1.0`；宿主与适配器锁版本；第三方样例仓库按 tag 编译 | 全新目录 `go get` 编译通过；宿主集成测试通过 |
@@ -236,7 +237,7 @@ step 3 后适配器仍能用旧 workspace 构建，直到 step 4 才真正切断
 | 风险 | 影响 | 缓解 |
 |---|---|---|
 | module path 选错/后改 | 所有第三方 import 失效 | 决策前不 tag；文档与样例先按最终路径写 |
-| 62 个宿主文件 + 20 个适配器文件 import 改写 | 机械冲突、漏改 | 一次提交内完成；`go build ./...` 强制暴露漏改；diff 评审只看 import 行 |
+| 62 个宿主文件 + 21 个适配器文件 import 改写 | 机械冲突、漏改 | 一次提交内完成；`go build ./...` 强制暴露漏改；diff 评审只看 import 行 |
 | go.work/replace/嵌套 module 的构建陷阱（sum、tag 解析） | CI 与第三方构建不一致 | 发布前用全新临时目录 `go get` 验证；CI 双模式（workspace / GOWORK=off） |
 | 适配器测试依赖宿主私有行为 | 迁出后行为漂移 | 迁移前先跑现有联调脚本做基线；SDK 只做路径变更，不改逻辑 |
 | `limits.json`/d.ts 与宿主漂移 | 作者按错规范开发 | Go 常量生成 + CI diff；契约文档单一事实源 |
