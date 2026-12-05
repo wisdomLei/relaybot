@@ -73,9 +73,13 @@ const JSEngine = "js"
 func DefaultEngine() Engine { return jsEngine{} }
 
 const (
-	defaultTimeout       = 10 * time.Second
-	minTimeout           = 100 * time.Millisecond
-	maxTimeout           = 120 * time.Second
+	defaultTimeout = 10 * time.Second
+	minTimeout     = 100 * time.Millisecond
+	// maxTimeout bounds a manifest's timeoutMs. It is deliberately shorter than
+	// the host's 2-minute delivery TTL: an invocation that overruns its own
+	// budget must fail while the host still has time to answer. Packages above
+	// this are rejected at install, so the clamp is only a safety net.
+	maxTimeout           = pluginpkg.MaxScriptTimeoutMs * time.Millisecond
 	defaultResponseBytes = 1 << 20
 	// maxResponseBytes is the hard ceiling for a manifest override. A package
 	// cannot ask the runner to buffer an unbounded response in memory.

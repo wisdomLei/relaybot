@@ -221,6 +221,12 @@ func (p *jsProgram) runInterruptible(ctx context.Context, action func() (any, er
 func (p *jsProgram) reload() error {
 	vm := goja.New()
 	relaybot := vm.NewObject()
+	// relaybot.engine names the sandbox engine. relaybot.version is the same
+	// value kept as a deprecated alias for one milestone so scripts written
+	// against the old name keep working; remove it in the next milestone.
+	if err := relaybot.Set("engine", JSEngine); err != nil {
+		return err
+	}
 	if err := relaybot.Set("version", JSEngine); err != nil {
 		return err
 	}

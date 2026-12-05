@@ -449,7 +449,7 @@ plugin.zip
 
 | 字段 | 默认 | 上限 | 说明 |
 |---|---|---|---|
-| `timeoutMs` | 10000 | 120000 | 单次调用和顶层的执行超时；超过上限按上限截断 |
+| `timeoutMs` | 10000 | 30000 | 单次调用和顶层的执行超时；超过上限的包在安装时被拒绝，不做静默截断 |
 | `memoryMb` | 引擎默认 | — | 沙箱内存配额 |
 | `maxResponseBytes` | 1 MiB | 8 MiB | 单次返回结果的字节上限 |
 
@@ -470,6 +470,19 @@ plugin.zip
 - 拒绝绝对路径、`..` 穿越、Windows 盘符、符号链接和超限条目；
 - 包 SHA-256 和 entry 文件 SHA-256 在安装时记录；启动前重新校验 entry 哈希，
   变化则拒绝启动（脚本插件的 entry 是 JS 文件，规则相同）。
+
+### 11.1.1 脚本 API
+
+脚本入口运行在宿主注入的全局对象 `relaybot` 上：
+
+| 成员 | 值 | 说明 |
+|---|---|---|
+| `relaybot.engine` | `"js"` | 沙箱引擎名 |
+| `relaybot.version` | `"js"` | 弃用别名，与 `engine` 同值，下个里程碑移除 |
+| `relaybot.onMessage` / `onRecall` / `onTool` / `onConfig` | 函数 | 宿主调用的处理入口 |
+
+`relaybot.version` 从来不是语义化版本号。需要判断运行时请读 `relaybot.engine`；
+真正的 API 版本号以后由 `relaybot.apiVersion` 提供（本轮不提供）。
 
 上限：包 256 MiB、单文件 64 MiB、解包总量 512 MiB、条目 4096 个、
 `plugin.json` 256 KiB。

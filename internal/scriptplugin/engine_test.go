@@ -257,6 +257,31 @@ func TestStoragePersistsAndEnforcesQuota(t *testing.T) {
 	}
 }
 
+// relaybot.engine is the sandbox engine name; relaybot.version is the same
+// value kept as a deprecated alias for one milestone.
+func TestRelaybotEngineNameAndVersionAlias(t *testing.T) {
+	host := &fakeHost{}
+	program := loadTestProgram(t, `
+		relaybot.onMessage = function (ctx) {
+			ctx.reply(relaybot.engine + ":" + relaybot.version);
+		};
+	`, ProgramOptions{Host: host})
+	if _, err := program.Invoke(context.Background(), testInvocation()); err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	calls := host.callsFor("message.send")
+	if len(calls) != 1 {
+		t.Fatalf("message.send calls = %d", len(calls))
+	}
+	var outbound protocol.Outbound
+	if err := json.Unmarshal(calls[0].payload, &outbound); err != nil {
+		t.Fatal(err)
+	}
+	if len(outbound.Segments) != 1 || outbound.Segments[0].Text != "js:js" {
+		t.Fatalf("engine/version = %+v", outbound.Segments)
+	}
+}
+
 func TestTopLevelExecutionTimeout(t *testing.T) {
 	started := time.Now()
 	program, err := DefaultEngine().Load([]byte(`while (true) {}`), ProgramOptions{

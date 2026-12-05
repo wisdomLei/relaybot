@@ -194,6 +194,30 @@ func TestProcessPackageDefaultsToBackwardCompatibleRuntime(t *testing.T) {
 	}
 }
 
+func TestScriptTimeoutLimitIsEnforcedAtInstall(t *testing.T) {
+	dir := t.TempDir()
+	over := writeScriptPackage(t, dir, map[string]any{
+		"runtime": "script", "engine": "js",
+		"limits": map[string]any{"timeoutMs": MaxScriptTimeoutMs + 1},
+	})
+	if _, err := PreviewPackage(over); err == nil ||
+		!strings.Contains(err.Error(), "exceeds the maximum") {
+		t.Fatalf("over-budget timeout error = %v", err)
+	}
+
+	exact := writeScriptPackage(t, dir, map[string]any{
+		"runtime": "script", "engine": "js",
+		"limits": map[string]any{"timeoutMs": MaxScriptTimeoutMs},
+	})
+	preview, err := PreviewPackage(exact)
+	if err != nil {
+		t.Fatalf("preview at the limit: %v", err)
+	}
+	if preview.Limits.TimeoutMs != MaxScriptTimeoutMs {
+		t.Fatalf("timeout = %d", preview.Limits.TimeoutMs)
+	}
+}
+
 func TestScriptPackagePreviewAndInstall(t *testing.T) {
 	dir := t.TempDir()
 	zipPath := writeScriptPackage(t, dir, map[string]any{

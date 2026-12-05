@@ -38,6 +38,11 @@ const (
 	RuntimeProcess = "process"
 	RuntimeScript  = "script"
 	EngineJS       = "js"
+
+	// MaxScriptTimeoutMs is the largest invocation timeout a script package may
+	// declare. It is shorter than the host's 2-minute delivery TTL, and packages
+	// asking for more are rejected at install rather than silently clamped.
+	MaxScriptTimeoutMs = 30000
 )
 
 // Limits are the sandbox quotas a script plugin declares. Zero values mean the
@@ -406,6 +411,12 @@ func validateManifest(document installManifest) error {
 	if document.Limits.TimeoutMs < 0 || document.Limits.MemoryMb < 0 ||
 		document.Limits.MaxResponseBytes < 0 {
 		return errors.New("plugin limits must not be negative")
+	}
+	// Reject an over-budget timeout at install instead of silently clamping it:
+	// a package that asks for more would behave differently from its manifest.
+	if document.Limits.TimeoutMs > MaxScriptTimeoutMs {
+		return fmt.Errorf("plugin timeoutMs %d exceeds the maximum %d",
+			document.Limits.TimeoutMs, MaxScriptTimeoutMs)
 	}
 	for _, host := range document.Permissions.Network {
 		if err := validateNetworkHost(host); err != nil {
