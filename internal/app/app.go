@@ -238,7 +238,9 @@ func RunHost(parent context.Context, cfg config.Config) error {
 			}
 			view.SettingsSchema = snapshot.SettingsSchema
 			for _, tool := range snapshot.Tools {
-				view.Tools = append(view.Tools, web.ToolView{Name: tool.Name, Description: tool.Description})
+				view.Tools = append(view.Tools, web.ToolView{
+					Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema,
+				})
 			}
 			views = append(views, view)
 		}

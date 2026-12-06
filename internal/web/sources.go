@@ -60,8 +60,9 @@ type AdapterProcessView struct {
 
 // ToolView is one plugin tool declared in its manifest.
 type ToolView struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
 // PluginScopeView is one conversation in a plugin's access list.

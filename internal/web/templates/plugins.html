@@ -405,12 +405,34 @@
 
       <h3>工具（{{len .Tools}}）</h3>
       {{if .Tools}}
-      <table>
-        <tr><th>名称</th><th>说明</th></tr>
+      <p class="hint" style="margin-top:-6px;">工具以当前管理员身份调用，不受插件会话名单限制。参数按插件的 inputSchema 校验，结果来自管理员端点 <code>POST /api/plugins/{id}/tools/{name}/invoke</code>；审计记 <code>tool.call</code>，只记工具名和 schema，不记参数值。</p>
+      <input type="hidden" data-tool-csrf value="{{$.CSRF}}">
+      <div class="tool-list">
         {{range .Tools}}
-        <tr><td class="mono">{{.Name}}</td><td class="muted">{{if .Description}}{{.Description}}{{else}}—{{end}}</td></tr>
+        <details class="tool-invoke" data-tool-plugin="{{$plugin}}" data-tool-name="{{.Name}}" data-tool-schema="{{.InputSchema}}">
+          <summary>
+            <span class="entity-title">
+              <strong class="mono">{{.Name}}</strong>
+              {{if .Description}}<span class="muted">{{.Description}}</span>{{end}}
+            </span>
+            <span class="entity-meta"><span class="hint" data-tool-summary></span></span>
+          </summary>
+          <div class="tool-body">
+            <div data-tool-editor></div>
+            <div class="row" style="margin-top:10px;align-items:center;">
+              <button class="sm primary" type="button" data-tool-run>调用</button>
+              <button class="sm ghost" type="button" data-tool-reset hidden>重置</button>
+              <span class="hint" data-tool-status></span>
+            </div>
+            <div class="tool-output" data-tool-output hidden>
+              <h4 data-tool-output-title>结果</h4>
+              <pre class="tool-result" data-tool-result></pre>
+              <p class="hint" data-tool-error hidden></p>
+            </div>
+          </div>
+        </details>
         {{end}}
-      </table>
+      </div>
       {{else}}
       <p class="muted">该插件没有声明工具。</p>
       {{end}}
@@ -519,6 +541,7 @@
 {{end}}
 </div>
 <script src="/assets/plugins.js?v={{.Version}}" defer></script>
+<script src="/assets/tools.js?v={{.Version}}" defer></script>
 <script src="/assets/install.js?v={{.Version}}" defer></script>
 <script src="/assets/status-poll.js?v={{.Version}}" defer></script>
 {{template "foot" .}}{{end}}

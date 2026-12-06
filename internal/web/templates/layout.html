@@ -372,6 +372,28 @@ details.entity-card > summary:hover { background: var(--surface-2); }
 .entity-body { padding: 16px 18px 18px; }
 .entity-body h3:first-child { margin-top: 0; }
 .entity-note { color: var(--muted); font-size: var(--fs-xs); }
+/* ---- plugin tool invocation ---- */
+.tool-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+details.tool-invoke {
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2);
+}
+details.tool-invoke > summary {
+  list-style: none; cursor: pointer; padding: 10px 12px;
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+}
+details.tool-invoke > summary::-webkit-details-marker { display: none; }
+details.tool-invoke > summary::before { content: "▸"; color: var(--line-strong); font-size: 12px; }
+details.tool-invoke[open] > summary::before { content: "▾"; }
+.tool-body { padding: 2px 12px 12px; }
+.tool-body .field { max-width: 520px; }
+.tool-output { margin-top: 12px; }
+.tool-output h4 { margin: 0 0 6px; font-size: var(--fs-xs); color: var(--muted); }
+.tool-result {
+  max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  font-size: var(--fs-xs); margin: 0;
+}
+.tool-json { width: 100%; min-height: 120px; font-family: var(--mono, monospace); font-size: var(--fs-xs); }
+.hint.err { color: var(--danger); }
 .channel-block {
   border: 1px solid var(--line); border-radius: var(--radius-sm);
   background: var(--surface-2); padding: 13px 15px; margin-top: 12px;

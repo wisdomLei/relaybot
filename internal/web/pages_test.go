@@ -71,7 +71,10 @@ func TestAdaptersAndPluginsPagesRender(t *testing.T) {
 	server.SetPluginSource(func() []PluginView {
 		return []PluginView{{
 			ID: "echo", DisplayName: "回声", Trigger: "/echo", Observers: true,
-			AccessMode: "blacklist", Tools: []ToolView{{Name: "say", Description: "复读"}},
+			AccessMode: "blacklist", Tools: []ToolView{{
+				Name: "say", Description: "复读",
+				InputSchema: json.RawMessage(`{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}`),
+			}},
 		}}
 	})
 
@@ -80,7 +83,11 @@ func TestAdaptersAndPluginsPagesRender(t *testing.T) {
 		want []string
 	}{
 		{"/adapters", []string{"微信适配器", "主号", "wxid_a", "未知"}},
-		{"/plugins", []string{"回声", "/echo", "观察消息", "黑名单", "say", "复读"}},
+		{"/plugins", []string{
+			"回声", "/echo", "观察消息", "黑名单", "say", "复读",
+			"/assets/tools.js", `data-tool-plugin="echo"`, `data-tool-name="say"`,
+			`data-tool-schema="{&#34;type&#34;:&#34;object&#34;`, "data-tool-run", "data-tool-csrf",
+		}},
 	}
 	for _, testCase := range cases {
 		recorder := httptest.NewRecorder()
@@ -150,7 +157,7 @@ func TestStatusAPIShape(t *testing.T) {
 
 func TestAssetScriptsRevalidate(t *testing.T) {
 	server := newTestServer(t)
-	for _, path := range []string{"/assets/plugins.js", "/assets/theme.js"} {
+	for _, path := range []string{"/assets/plugins.js", "/assets/tools.js", "/assets/theme.js"} {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, authenticatedRequest(t, path))
 		if recorder.Code != http.StatusOK {

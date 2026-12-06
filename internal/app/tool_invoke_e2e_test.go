@@ -179,6 +179,23 @@ func TestAdminToolInvokeAgainstRealHost(t *testing.T) {
 		t.Fatalf("result = %#v", payload)
 	}
 
+	// The plugin page renders the live tool together with its inputSchema for
+	// the admin invoke editor; the page script posts to the same endpoint.
+	response, err = client.Get(base + "/plugins")
+	if err != nil {
+		t.Fatalf("read plugins page: %v", err)
+	}
+	pageBody, _ := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	for _, want := range []string{
+		`data-tool-plugin="hello"`, `data-tool-name="echo"`, "data-tool-run",
+		"/assets/tools.js", `data-tool-schema="{&#34;type&#34;:&#34;object&#34;`,
+	} {
+		if !strings.Contains(string(pageBody), want) {
+			t.Fatalf("plugins page missing %q: %s", want, truncateText(string(pageBody), 400))
+		}
+	}
+
 	// The existing tool.call audit path records the admin caller and the
 	// subject, never the argument value.
 	response, err = client.Get(base + "/audit?action=tool.call")
