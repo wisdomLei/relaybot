@@ -24,6 +24,10 @@ import (
 const (
 	logRotateBytes = 5 << 20
 	stopGrace      = 3 * time.Second
+	// stopWait bounds how long a Start waits for an in-flight Stop before it
+	// reports the plugin as still running. A script stop may wait out stopGrace
+	// and then close its handle with another stopGrace.
+	stopWait = 2*stopGrace + time.Second
 )
 
 // Supervisor owns plugin processes for one runner. It is deliberately small:
@@ -74,6 +78,12 @@ type managed struct {
 	// succeeds or fails.
 	starting bool
 	started  chan struct{}
+
+	// stopping is closed when an in-flight Stop finishes. The panel can show a
+	// plugin as offline as soon as its session disappears while the runner is
+	// still terminating the process; a Start that arrives in that window waits
+	// for the stop instead of failing with "plugin is already running".
+	stopping chan struct{}
 }
 
 func (m *managed) closeDone() {
@@ -88,6 +98,40 @@ func (m *managed) markStarted() {
 	case <-m.started:
 	default:
 		close(m.started)
+	}
+}
+
+// beginStopping marks an in-flight Stop and returns the channel Start waits on.
+// The caller holds the supervisor lock.
+func (m *managed) beginStopping() chan struct{} {
+	if m.stopping == nil {
+		m.stopping = make(chan struct{})
+	}
+	return m.stopping
+}
+
+// endStopping releases Starts waiting for this Stop. The caller holds the
+// supervisor lock.
+func (m *managed) endStopping() {
+	if m.stopping != nil {
+		close(m.stopping)
+		m.stopping = nil
+	}
+}
+
+// waitForStop blocks while another Stop is still terminating this instance.
+// It returns nil when the caller should look at the map again, and an error
+// when the instance is still running (or the caller gave up).
+func waitForStop(ctx context.Context, stopping chan struct{}) error {
+	timer := time.NewTimer(stopWait)
+	defer timer.Stop()
+	select {
+	case <-stopping:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return errors.New("plugin is already running")
 	}
 }
 
@@ -218,9 +262,28 @@ func (s *Supervisor) Start(ctx context.Context, request StartRequest) (Status, e
 
 func (s *Supervisor) startProcess(ctx context.Context, request StartRequest, entry string) (Status, error) {
 	s.mu.Lock()
-	if current, ok := s.procs[request.PluginID]; ok && current.running() {
+	for {
+		current, exists := s.procs[request.PluginID]
+		if !exists || !current.running() {
+			break
+		}
+		stopping := current.stopping
+		if stopping == nil {
+			s.mu.Unlock()
+			return Status{}, errors.New("plugin is already running")
+		}
+		// A Stop is still terminating the old instance; wait it out rather than
+		// refusing a start the panel issued right after the stop.
 		s.mu.Unlock()
-		return Status{}, errors.New("plugin is already running")
+		if err := waitForStop(ctx, stopping); err != nil {
+			return Status{}, err
+		}
+		s.mu.Lock()
+	}
+	if current, exists := s.procs[request.PluginID]; exists && !current.running() {
+		// Reclaim an exited record instead of letting it block a restart.
+		delete(s.procs, request.PluginID)
+		delete(s.specs, request.PluginID)
 	}
 	logFile, err := s.openLog(request.PluginID)
 	if err != nil {
@@ -273,9 +336,25 @@ func (s *Supervisor) startScript(ctx context.Context, request StartRequest, entr
 		return Status{}, errors.New("script plugin has no host credentials")
 	}
 	s.mu.Lock()
-	if current, ok := s.procs[request.PluginID]; ok && current.running() {
+	for {
+		current, exists := s.procs[request.PluginID]
+		if !exists || !current.running() {
+			break
+		}
+		stopping := current.stopping
+		if stopping == nil {
+			s.mu.Unlock()
+			return Status{}, errors.New("plugin is already running")
+		}
 		s.mu.Unlock()
-		return Status{}, errors.New("plugin is already running")
+		if err := waitForStop(ctx, stopping); err != nil {
+			return Status{}, err
+		}
+		s.mu.Lock()
+	}
+	if current, exists := s.procs[request.PluginID]; exists && !current.running() {
+		delete(s.procs, request.PluginID)
+		delete(s.specs, request.PluginID)
 	}
 	logFile, err := s.openLog(request.PluginID)
 	if err != nil {
@@ -426,11 +505,13 @@ func (s *Supervisor) Stop(ctx context.Context, pluginID string) (Status, error) 
 	if proc.script != nil {
 		handle := proc.script
 		cancel := proc.cancel
+		proc.beginStopping()
 		s.mu.Unlock()
 		s.stopScript(ctx, pluginID, proc, handle, cancel)
 		return s.finalStatus(pluginID, proc), nil
 	}
 	pid := proc.cmd.Process.Pid
+	proc.beginStopping()
 	s.mu.Unlock()
 
 	if runtime.GOOS == "windows" {
@@ -461,10 +542,13 @@ func (s *Supervisor) Stop(ctx context.Context, pluginID string) (Status, error) 
 	}
 	s.mu.Lock()
 	status := statusOf(pluginID, proc)
-	if !proc.running() {
+	// Delete only this instance: a Start that saw the exit before this lock
+	// may already have installed a replacement under the same id.
+	if current, ok := s.procs[pluginID]; ok && current == proc && !proc.running() {
 		delete(s.procs, pluginID)
 		delete(s.specs, pluginID)
 	}
+	proc.endStopping()
 	s.mu.Unlock()
 	return status, nil
 }
@@ -492,17 +576,20 @@ func (s *Supervisor) stopScript(ctx context.Context, pluginID string, inst *mana
 	closeCancel()
 
 	s.mu.Lock()
-	if current, ok := s.procs[pluginID]; ok && current == inst && inst.running() {
-		code := -1
-		inst.exitCode = &code
-		inst.exitedAt = time.Now()
-		if inst.logFile != nil {
-			inst.logFile.Close()
-			inst.logFile = nil
+	if current, ok := s.procs[pluginID]; ok && current == inst {
+		if inst.running() {
+			code := -1
+			inst.exitCode = &code
+			inst.exitedAt = time.Now()
+			if inst.logFile != nil {
+				inst.logFile.Close()
+				inst.logFile = nil
+			}
 		}
+		delete(s.procs, pluginID)
+		delete(s.specs, pluginID)
 	}
-	delete(s.procs, pluginID)
-	delete(s.specs, pluginID)
+	inst.endStopping()
 	s.mu.Unlock()
 }
 

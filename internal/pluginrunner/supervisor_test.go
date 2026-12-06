@@ -156,6 +156,97 @@ func TestConcurrentStartReservesScript(t *testing.T) {
 	}
 }
 
+// TestSupervisorHelperProcess is the long-lived child used by the process
+// lifecycle tests. It does nothing unless the parent opts in.
+func TestSupervisorHelperProcess(t *testing.T) {
+	if os.Getenv("PLUGRUNNER_HELPER_PROCESS") != "1" {
+		return
+	}
+	time.Sleep(30 * time.Second)
+}
+
+func helperProcessCommand() *exec.Cmd {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSupervisorHelperProcess$")
+	cmd.Env = append(os.Environ(), "PLUGRUNNER_HELPER_PROCESS=1")
+	return cmd
+}
+
+// A Start issued while a Stop is still terminating the instance must wait for
+// the stop instead of failing with "plugin is already running": the panel can
+// show the plugin offline as soon as its session disappears.
+func TestStartWaitsForInFlightStop(t *testing.T) {
+	supervisor, root := testSupervisor(t)
+	entry := scriptEntry(t, root, "proc", "unused")
+	supervisor.newCommand = func(string, ...string) *exec.Cmd { return helperProcessCommand() }
+	request := StartRequest{PluginID: "proc", Entry: entry, Runtime: pluginpkg.RuntimeProcess}
+
+	// Seed the state a live Stop leaves behind: still running, stop in flight.
+	stopping := &managed{startedAt: time.Now()}
+	stopping.beginStopping()
+	supervisor.mu.Lock()
+	supervisor.procs["proc"] = stopping
+	supervisor.mu.Unlock()
+
+	started := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Start(context.Background(), request)
+		started <- err
+	}()
+	select {
+	case err := <-started:
+		t.Fatalf("Start returned before the stop finished: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	supervisor.mu.Lock()
+	delete(supervisor.procs, "proc")
+	delete(supervisor.specs, "proc")
+	stopping.endStopping()
+	supervisor.mu.Unlock()
+
+	if err := <-started; err != nil {
+		t.Fatalf("start after stop: %v", err)
+	}
+	if status := supervisor.Status("proc"); !status.Running || status.PID == 0 {
+		t.Fatalf("status = %+v", status)
+	}
+	if _, err := supervisor.Stop(context.Background(), "proc"); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+}
+
+// When the stop could not end the process, a waiting Start still reports it as
+// running instead of starting a second instance.
+func TestStartReportsRunningWhenStopFailed(t *testing.T) {
+	supervisor, root := testSupervisor(t)
+	entry := scriptEntry(t, root, "proc", "unused")
+	request := StartRequest{PluginID: "proc", Entry: entry, Runtime: pluginpkg.RuntimeProcess}
+
+	stopping := &managed{startedAt: time.Now()}
+	stopping.beginStopping()
+	supervisor.mu.Lock()
+	supervisor.procs["proc"] = stopping
+	supervisor.mu.Unlock()
+
+	started := make(chan error, 1)
+	go func() {
+		_, err := supervisor.Start(context.Background(), request)
+		started <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	supervisor.mu.Lock()
+	stopping.endStopping()
+	supervisor.mu.Unlock()
+
+	err := <-started
+	if err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Fatalf("start error = %v, want already running", err)
+	}
+	supervisor.mu.Lock()
+	delete(supervisor.procs, "proc")
+	supervisor.mu.Unlock()
+}
+
 func TestScriptDataRootMatchesHostPluginsDir(t *testing.T) {
 	supervisor, root := testSupervisor(t)
 	want := filepath.Join(filepath.Dir(root), "plugins", "demo")
