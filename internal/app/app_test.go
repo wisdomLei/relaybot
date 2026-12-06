@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,8 +35,24 @@ func TestRunHostRuntimeInfoAndShutdown(t *testing.T) {
 	cfg.ListenAddr = "127.0.0.1:0"
 	t.Setenv("RELAYBOT_SHUTDOWN_TOKEN", "test-shutdown-token")
 
-	done := make(chan error, 1)
-	go func() { done <- RunHost(context.Background(), cfg) }()
+	hostDone := make(chan struct{})
+	var hostErr error
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		hostErr = RunHost(ctx, cfg)
+		close(hostDone)
+	}()
+	// Even when an assertion below fails early, stop the host before TempDir
+	// cleanup: on Windows its open database and runtime.json would otherwise
+	// make RemoveAll fail and leave a host goroutine running for later tests.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-hostDone:
+		case <-time.After(20 * time.Second):
+			t.Errorf("RunHost did not stop during test cleanup")
+		}
+	})
 
 	runtimePath := filepath.Join(cfg.DataDir, "runtime.json")
 	info := waitRuntimeInfo(t, runtimePath)
@@ -87,9 +104,9 @@ func TestRunHostRuntimeInfoAndShutdown(t *testing.T) {
 	}
 
 	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("RunHost returned: %v", err)
+	case <-hostDone:
+		if hostErr != nil {
+			t.Fatalf("RunHost returned: %v", hostErr)
 		}
 	case <-time.After(15 * time.Second):
 		t.Fatal("RunHost did not shut down after the internal shutdown request")
@@ -103,21 +120,27 @@ func TestRunHostRuntimeInfoAndShutdown(t *testing.T) {
 func waitRuntimeInfo(t *testing.T, path string) runtimeInfo {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
+	var lastErr error
 	for time.Now().Before(deadline) {
 		data, err := os.ReadFile(path)
 		if err == nil {
 			var info runtimeInfo
 			if err := json.Unmarshal(data, &info); err != nil {
-				t.Fatalf("parse runtime.json: %v", err)
+				lastErr = fmt.Errorf("parse runtime.json: %w", err)
+			} else {
+				return info
 			}
-			return info
-		}
-		if !os.IsNotExist(err) {
-			t.Fatalf("read runtime.json: %v", err)
+		} else {
+			// Not every read error means the file is missing: Windows may
+			// report a transient sharing violation while the host replaces
+			// runtime.json or while a scanner has it open. Keep polling until
+			// the deadline; failing on the first such error made this test
+			// flaky under parallel package load.
+			lastErr = err
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	t.Fatal("runtime.json was not written")
+	t.Fatalf("runtime.json was not readable: %v", lastErr)
 	return runtimeInfo{}
 }
 
