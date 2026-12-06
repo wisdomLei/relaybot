@@ -396,6 +396,31 @@ func TestStatusPagesRenderEmptyState(t *testing.T) {
 	}
 }
 
+func TestPluginsPageMarksStatusPollTargets(t *testing.T) {
+	server := newTestServer(t)
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, authenticatedRequest(t, "/plugins"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "data-plugin-empty") {
+		t.Fatal("empty plugin page does not mark the status-poll target")
+	}
+
+	server.SetPluginSource(func() []PluginView {
+		return []PluginView{{ID: "echo", DisplayName: "回声"}}
+	})
+	recorder = httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, authenticatedRequest(t, "/plugins"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, `data-plugin-online="1"`) {
+		t.Fatal("online plugin card does not mark itself for status polling")
+	}
+}
+
 func TestMessagesPageOffersChannelFilter(t *testing.T) {
 	server := newTestServer(t)
 	registry := channelstatus.New()

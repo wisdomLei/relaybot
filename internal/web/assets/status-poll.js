@@ -211,6 +211,33 @@
     }
   }
 
+  // The plugins page renders one card per online session and moves stopped
+  // plugins to the offline install list, so an online/offline change alters
+  // the page's structure (badges, tool forms, offline card with 启动). Patch
+  // nothing row by row there: when the set of online plugin IDs changes, let
+  // the server render the page again. While the set stays the same the page is
+  // left alone, so a half-typed tool argument or setting survives polling.
+  function patchPluginCards(payload) {
+    if (!document.querySelector("[data-plugin-online], [data-plugin-empty]")) {
+      return;
+    }
+    var cards = document.querySelectorAll("[data-plugin-online]");
+    var plugins = payload.plugins || [];
+    var online = {};
+    plugins.forEach(function (plugin) {
+      online[String(plugin.id || "")] = true;
+    });
+    var changed = cards.length !== plugins.length;
+    for (var index = 0; !changed && index < cards.length; index++) {
+      if (!online[cards[index].getAttribute("data-plugin-id")]) {
+        changed = true;
+      }
+    }
+    if (changed) {
+      reload();
+    }
+  }
+
   function reload() {
     window.location.reload();
   }
@@ -227,6 +254,7 @@
     patchChannelTable(payload);
     patchChannelBlocks(payload);
     patchPluginTable(payload);
+    patchPluginCards(payload);
   }
 
   function poll() {

@@ -44,7 +44,7 @@
 {{if .Plugins}}
 <div class="entity-list">
   {{range .Plugins}}{{$plugin := .ID}}
-  <details class="entity-card" data-plugin-id="{{.ID}}">
+  <details class="entity-card" data-plugin-id="{{.ID}}" data-plugin-online="1">
     <summary>
       <span class="entity-title">
         <strong>{{.DisplayName}}</strong>
@@ -446,7 +446,7 @@
   {{end}}
 </div>
 {{else}}
-<div class="card">
+<div class="card" data-plugin-empty>
   <div class="empty">
     <strong>没有插件在线</strong>
     插件进程启动后会注册到这里。
