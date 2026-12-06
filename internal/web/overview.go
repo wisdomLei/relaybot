@@ -31,6 +31,11 @@ func (s *Server) handleStatusAPI(w http.ResponseWriter, r *http.Request, session
 	host := s.hostView()
 	adapters := s.adapterViews()
 	plugins := s.pluginViews()
+	// 面板把安装记录合并进在线卡片；轮询接口必须给出同样的
+	// installed/managed 口径，否则同一实例在面板上「已安装 · 托管」、
+	// 在 /api/status 里却是外部进程。
+	_ = s.loadAdapterInstalls(r.Context(), adapters)
+	_ = s.loadPluginInstalls(r.Context(), plugins)
 	// The status payload carries the same scope fields as the plugins page;
 	// without this the polling clients see empty dataScope/sendScope even when
 	// the host has an access row.

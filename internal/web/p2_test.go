@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -344,6 +345,49 @@ func TestStatusAPICarriesPendingPermissions(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("/api/status missing %q in %s", want, body)
 		}
+	}
+}
+
+// The status API is the polling view of the panel; it must merge installation
+// records the same way the adapters and plugins pages do.
+func TestStatusAPIMergesInstallationRecords(t *testing.T) {
+	server := newTestServer(t)
+	server.SetAdapterController(&fakeAdapterController{
+		installed: []AdapterInstallView{{ID: "wechat", Version: "1.2.3"}},
+		runner:    true,
+	})
+	server.SetPluginController(&fakePluginController{
+		installed: []PluginInstallView{{ID: "echo", Version: "2.0.0"}},
+	})
+	server.SetAdapterSource(func() []AdapterProcessView {
+		return []AdapterProcessView{{ID: "wechat", Version: "1.2.3"}}
+	})
+	server.SetPluginSource(func() []PluginView {
+		return []PluginView{{ID: "echo", Version: "2.0.0"}}
+	})
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, authenticatedRequest(t, "/api/status"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	var payload struct {
+		AdapterProcesses []AdapterProcessView `json:"adapterProcesses"`
+		Plugins          []PluginView         `json:"plugins"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.AdapterProcesses) != 1 || len(payload.Plugins) != 1 {
+		t.Fatalf("payload = %s", recorder.Body.String())
+	}
+	adapter := payload.AdapterProcesses[0]
+	if !adapter.Installed || !adapter.Managed || adapter.InstalledVersion != "1.2.3" || adapter.CanStart {
+		t.Fatalf("adapter installation state = %+v", adapter)
+	}
+	plugin := payload.Plugins[0]
+	if !plugin.Installed || !plugin.Managed || plugin.InstalledVersion != "2.0.0" || plugin.CanStart {
+		t.Fatalf("plugin installation state = %+v", plugin)
 	}
 }
 

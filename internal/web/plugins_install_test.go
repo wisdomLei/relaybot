@@ -25,6 +25,7 @@ type fakePluginController struct {
 	installPath string
 	installSize int64
 	installs    int
+	installed   []PluginInstallView
 }
 
 func (f *fakePluginController) InstallPackage(_ context.Context, zipPath string) (PluginInstallView, error) {
@@ -53,7 +54,7 @@ func (f *fakePluginController) Status(context.Context, string) (PluginProcessVie
 	return PluginProcessView{}, nil
 }
 func (f *fakePluginController) ListInstalled(context.Context) ([]PluginInstallView, error) {
-	return nil, nil
+	return f.installed, nil
 }
 func (f *fakePluginController) RunnerConfigured() bool { return true }
 
