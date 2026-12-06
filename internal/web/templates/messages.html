@@ -20,13 +20,13 @@
         </select>
       </label>
       <label class="field"><span>会话</span>
-        <select name="conversation" data-combo data-free="true" data-placeholder="全部会话（群名或 ID）">
+        <select name="conversation" data-combo data-free="true" data-value="{{.Filter.ConversationID}}" data-placeholder="全部会话（群名或 ID）">
           <option value="">全部会话</option>
           {{range .ConversationOptions}}<option value="{{.ID}}" data-search="{{.Search}}" {{if eq .ID $.Filter.ConversationID}}selected{{end}}>{{.Title}}（{{.ID}}）</option>{{end}}
         </select>
       </label>
       <label class="field"><span>发送者</span>
-        <select name="sender" data-combo data-free="true" data-placeholder="全部发送者（昵称或 wxid）">
+        <select name="sender" data-combo data-free="true" data-value="{{.Filter.SenderID}}" data-placeholder="全部发送者（昵称或 wxid）">
           <option value="">全部发送者</option>
           {{range .SenderOptions}}<option value="{{.ID}}" data-search="{{.Search}}" {{if eq .ID $.Filter.SenderID}}selected{{end}}>{{.Title}}（{{.ID}}）</option>{{end}}
         </select>
@@ -107,11 +107,14 @@
   </div>
 </div>
 
+{{if gt .MessagePages 0}}
 <div class="pager">
   {{if .MessagePrevURL}}<a href="{{.MessagePrevURL}}">← 上一页</a>{{end}}
   <span class="muted">第 {{.MessagePage}} / {{.MessagePages}} 页 · 每页 100 条</span>
   {{if .MessageNextURL}}<a href="{{.MessageNextURL}}">下一页 →</a>{{end}}
 </div>
+{{end}}
 <script src="/assets/media.js?v={{.Version}}" defer></script>
 <script src="/assets/messages.js?v={{.Version}}" defer></script>
+<script src="/assets/combo.js?v={{.Version}}" defer></script>
 {{template "foot" .}}{{end}}

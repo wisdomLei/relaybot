@@ -242,6 +242,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/plugins.js", handleAssetScript("assets/plugins.js"))
 	mux.HandleFunc("GET /assets/tools.js", handleAssetScript("assets/tools.js"))
 	mux.HandleFunc("GET /assets/messages.js", handleAssetScript("assets/messages.js"))
+	mux.HandleFunc("GET /assets/combo.js", handleAssetScript("assets/combo.js"))
 	mux.HandleFunc("GET /assets/install.js", handleAssetScript("assets/install.js"))
 	mux.HandleFunc("GET /assets/adapters.js", handleAssetScript("assets/adapters.js"))
 	for _, page := range s.adapterPages {

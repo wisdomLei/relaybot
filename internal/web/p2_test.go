@@ -232,7 +232,44 @@ func TestMessagesPageRendersMediaLinks(t *testing.T) {
 		`href="/media/blob_0123456789abcdef0123456789abcdef"`,
 		`data-media-toggle="blob_0123456789abcdef0123456789abcdef"`,
 		`data-media-full="blob_0123456789abcdef0123456789abcdef"`,
-		"a.jpg", "image/jpeg", "2.0 KB", "/assets/media.js",
+		"a.jpg", "image/jpeg", "2.0 KB", "/assets/media.js", "/assets/combo.js",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("messages page missing %q", want)
+		}
+	}
+}
+
+// An empty result set has pageCount 0; the pager must disappear rather than
+// render "第 1 / 0 页".
+func TestMessagesPageHidesPagerWhenNoResults(t *testing.T) {
+	server := newTestServer(t)
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, authenticatedRequest(t, "/messages"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, `class="pager"`) || strings.Contains(body, "第 ") {
+		t.Fatal("empty result page rendered a pager")
+	}
+}
+
+// A free-text filter has no matching option, so the server must hand the
+// active value to combo.js; otherwise the next query would silently drop it.
+func TestMessagesPageComboKeepsFreeTextFilter(t *testing.T) {
+	server := newTestServer(t)
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, authenticatedRequest(t, "/messages?conversation=%E5%AE%A2%E6%9C%8D&sender=wxid_bob"))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	body := recorder.Body.String()
+	for _, want := range []string{
+		`data-combo data-free="true" data-value="客服"`,
+		`data-combo data-free="true" data-value="wxid_bob"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("messages page missing %q", want)

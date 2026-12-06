@@ -157,7 +157,7 @@ func TestStatusAPIShape(t *testing.T) {
 
 func TestAssetScriptsRevalidate(t *testing.T) {
 	server := newTestServer(t)
-	for _, path := range []string{"/assets/plugins.js", "/assets/tools.js", "/assets/theme.js"} {
+	for _, path := range []string{"/assets/plugins.js", "/assets/tools.js", "/assets/combo.js", "/assets/theme.js"} {
 		recorder := httptest.NewRecorder()
 		server.Handler().ServeHTTP(recorder, authenticatedRequest(t, path))
 		if recorder.Code != http.StatusOK {
