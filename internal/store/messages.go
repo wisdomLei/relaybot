@@ -489,9 +489,17 @@ func messageWhere(filter domain.MessageFilter) (string, []any) {
 		args = append(args, filter.ChannelID)
 	}
 	if filter.ConversationID != "" {
-		// The filter box accepts both a raw conversation ID and a display name.
-		conditions = append(conditions, `(m.conversation_id = ? OR COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''), NULLIF(gc.display_name,''), '') LIKE ? ESCAPE '\')`)
-		args = append(args, filter.ConversationID, "%"+likeEscape(filter.ConversationID)+"%")
+		if filter.ConversationIDExact {
+			// A plugin names one stored conversation. Matching display names
+			// here would return rows from another conversation in the same
+			// channel whose name happens to contain the requested identity.
+			conditions = append(conditions, "m.conversation_id = ?")
+			args = append(args, filter.ConversationID)
+		} else {
+			// The filter box accepts both a raw conversation ID and a display name.
+			conditions = append(conditions, `(m.conversation_id = ? OR COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''), NULLIF(gc.display_name,''), '') LIKE ? ESCAPE '\')`)
+			args = append(args, filter.ConversationID, "%"+likeEscape(filter.ConversationID)+"%")
+		}
 	}
 	if filter.SenderID != "" {
 		conditions = append(conditions, `(m.sender_id = ? OR COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''), NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), '') LIKE ? ESCAPE '\')`)

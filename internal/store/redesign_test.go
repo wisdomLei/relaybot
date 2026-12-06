@@ -78,3 +78,64 @@ func TestMessageFiltersMatchResolvedNames(t *testing.T) {
 		t.Fatalf("body search = %d, %v", count, err)
 	}
 }
+
+// A plugin asks for one conversation by its stored identity. Another
+// conversation in the same channel whose display name contains that identity
+// must not leak rows into the result, while the panel box keeps matching
+// display names.
+func TestExactConversationFilterIgnoresDisplayNames(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	now := time.Now()
+	save := func(externalID, conversationID, conversationName string) {
+		t.Helper()
+		if _, _, err := st.SaveMessage(ctx, domain.Message{
+			ChannelID: "wechat:default", ExternalID: externalID,
+			ConversationID: conversationID, ConversationName: conversationName,
+			ChatType: domain.ChatGroup, RoomID: conversationID,
+			SenderID: "wechat:default/wxid_alice", SenderName: "Alice",
+			Direction: domain.DirectionInbound, MessageType: "text",
+			Body: "hello " + externalID, Timestamp: now,
+		}); err != nil {
+			t.Fatalf("save %s: %v", externalID, err)
+		}
+	}
+	// The display names are substrings of each other, and the second one also
+	// contains the first conversation's full identity.
+	save("m-alpha", "wechat:default/alpha", "alpha")
+	save("m-beta", "wechat:default/alpha-beta", "wechat:default/alpha 通知群")
+
+	// The panel keeps the display-name behaviour for both a bare name and an
+	// identity that happens to appear inside another display name.
+	for _, filter := range []domain.MessageFilter{
+		{ConversationID: "alpha"},
+		{ConversationID: "wechat:default/alpha"},
+	} {
+		count, err := st.CountMessages(ctx, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if count != 2 {
+			t.Fatalf("display-name filter %q count = %d, want 2", filter.ConversationID, count)
+		}
+	}
+
+	exact := domain.MessageFilter{ConversationID: "wechat:default/alpha", ConversationIDExact: true}
+	messages, err := st.SearchMessages(ctx, exact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 1 || messages[0].ConversationID != "wechat:default/alpha" {
+		t.Fatalf("exact filter returned %d messages: %#v", len(messages), messages)
+	}
+	if count, err := st.CountMessages(ctx, exact); err != nil || count != 1 {
+		t.Fatalf("exact count = %d, %v, want 1", count, err)
+	}
+	ascending, err := st.ListMessagesAscending(ctx, exact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ascending) != 1 || ascending[0].ConversationID != "wechat:default/alpha" {
+		t.Fatalf("exact ascending filter returned %d messages", len(ascending))
+	}
+}

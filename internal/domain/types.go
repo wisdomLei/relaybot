@@ -97,12 +97,17 @@ type Conversation struct {
 type MessageFilter struct {
 	ChannelID      string
 	ConversationID string
-	SenderID       string
-	Query          string
-	From           time.Time
-	To             time.Time
-	Limit          int
-	Offset         int
+	// ConversationIDExact matches ConversationID as a stored identity instead
+	// of also matching a resolved display name. The panel search box leaves it
+	// false so a free-text name still works; plugin calls set it because the
+	// plugin contract promises exact conversation filtering.
+	ConversationIDExact bool
+	SenderID            string
+	Query               string
+	From                time.Time
+	To                  time.Time
+	Limit               int
+	Offset              int
 }
 
 type Stats struct {

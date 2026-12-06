@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"relaybot/channel"
 	"relaybot/channel/protocol"
+	"relaybot/internal/domain"
 )
 
 func scopeFixture(t *testing.T) (*Runtime, *fakeSender) {
@@ -47,6 +49,58 @@ func TestScopedHistoryRequiresGrantedConversation(t *testing.T) {
 	if _, err := runtime.Call(context.Background(), plugin, "history.query",
 		json.RawMessage(`{"channelId":"wechat:default","conversationId":"wechat:default/allowed"}`)); err != nil {
 		t.Fatalf("allowed conversation: %v", err)
+	}
+}
+
+// The scoped access check is exact, so the stored query must be exact too: a
+// second conversation in the same channel whose display name contains the
+// granted identity must not appear in the result.
+func TestScopedHistoryDoesNotLeakByDisplayName(t *testing.T) {
+	runtime, _ := scopeFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, message := range []domain.Message{
+		{
+			ChannelID: "wechat:default", ExternalID: "allowed-1",
+			ConversationID: "wechat:default/allowed", ConversationName: "allowed",
+			ChatType: domain.ChatGroup, RoomID: "wechat:default/allowed",
+			SenderID: "wechat:default/wxid_alice", SenderName: "Alice",
+			Direction: domain.DirectionInbound, MessageType: "text",
+			Body: "inside", Timestamp: now,
+		},
+		{
+			ChannelID: "wechat:default", ExternalID: "mirror-1",
+			ConversationID:   "wechat:default/allowed-mirror",
+			ConversationName: "wechat:default/allowed 通知群",
+			ChatType:         domain.ChatGroup, RoomID: "wechat:default/allowed-mirror",
+			SenderID: "wechat:default/wxid_bob", SenderName: "Bob",
+			Direction: domain.DirectionInbound, MessageType: "text",
+			Body: "outside", Timestamp: now,
+		},
+	} {
+		if _, _, err := runtime.store.SaveMessage(ctx, message); err != nil {
+			t.Fatalf("save %s: %v", message.ExternalID, err)
+		}
+	}
+
+	plugin := runtime.sessions["reader"]
+	payload, err := runtime.Call(ctx, plugin, "history.query",
+		json.RawMessage(`{"channelId":"wechat:default","conversationId":"wechat:default/allowed"}`))
+	if err != nil {
+		t.Fatalf("history.query: %v", err)
+	}
+	var result struct {
+		Messages []historyMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatalf("decode history: %v", err)
+	}
+	if len(result.Messages) != 1 {
+		t.Fatalf("messages = %d, want 1: %#v", len(result.Messages), result.Messages)
+	}
+	if result.Messages[0].ConversationID != "wechat:default/allowed" ||
+		result.Messages[0].Body != "inside" {
+		t.Fatalf("unexpected message: %#v", result.Messages[0])
 	}
 }
 

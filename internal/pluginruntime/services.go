@@ -143,12 +143,17 @@ func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, 
 		limit = 100
 	}
 	filter := domain.MessageFilter{
-		ChannelID:      channelID,
-		ConversationID: query.ConversationID,
-		Query:          query.Query,
-		From:           query.After,
-		To:             query.Before,
-		Limit:          limit,
+		ChannelID: channelID,
+		// The contract promises conversationId is an exact filter, and the
+		// scoped access check above is exact too. Without this flag another
+		// conversation whose display name contains the requested identity
+		// would leak rows the plugin was never granted.
+		ConversationID:      query.ConversationID,
+		ConversationIDExact: true,
+		Query:               query.Query,
+		From:                query.After,
+		To:                  query.Before,
+		Limit:               limit,
 	}
 	var messages []domain.Message
 	var err error
