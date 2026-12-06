@@ -19,6 +19,19 @@ var ErrNoRuntime = errors.New("no runtime.json")
 // ErrStaleRuntime means runtime.json exists but /healthz did not answer.
 var ErrStaleRuntime = errors.New("runtime.json is stale")
 
+// readRuntime is ReadRuntime, swapped by tests to count attempts.
+var readRuntime = ReadRuntime
+
+const (
+	// runtimeReadAttempts counts the first read plus two short retries. A live
+	// host replaces runtime.json with a temp file and a rename; on Windows a
+	// concurrent read can briefly fail with a sharing violation.
+	runtimeReadAttempts = 3
+	// runtimeReadRetryDelay stays short: this only covers a rename window, not
+	// a host that is still starting.
+	runtimeReadRetryDelay = 75 * time.Millisecond
+)
+
 // Runtime mirrors <data>/runtime.json as written by the host.
 type Runtime struct {
 	PID           int
@@ -66,7 +79,7 @@ func ReadRuntime(dataDir string) (Runtime, error) {
 // AttachRuntime returns the running instance described by dataDir when its
 // /healthz endpoint is healthy. The returned URL is the browser entry point.
 func AttachRuntime(ctx context.Context, dataDir string) (Runtime, string, error) {
-	runtime, err := ReadRuntime(dataDir)
+	runtime, err := attachRuntimeInfo(ctx, dataDir)
 	if err != nil {
 		return Runtime{}, "", err
 	}
@@ -78,6 +91,32 @@ func AttachRuntime(ctx context.Context, dataDir string) (Runtime, string, error)
 		return Runtime{}, "", err
 	}
 	return runtime, target, nil
+}
+
+// attachRuntimeInfo reads runtime.json, retrying transient read failures twice.
+// A missing file (ErrNoRuntime) means no host is running and is returned at
+// once; staleness is decided by the health check, not here. Retries stay
+// silent: only the final error reaches the caller's single log line.
+func attachRuntimeInfo(ctx context.Context, dataDir string) (Runtime, error) {
+	var lastErr error
+	for attempt := 0; attempt < runtimeReadAttempts; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return Runtime{}, ctx.Err()
+			case <-time.After(runtimeReadRetryDelay):
+			}
+		}
+		runtime, err := readRuntime(dataDir)
+		if err == nil {
+			return runtime, nil
+		}
+		if errors.Is(err, ErrNoRuntime) {
+			return Runtime{}, err
+		}
+		lastErr = err
+	}
+	return Runtime{}, lastErr
 }
 
 // CheckHealth probes GET /healthz on an explicit listen address.

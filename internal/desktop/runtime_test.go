@@ -82,6 +82,81 @@ func TestAttachRuntimeStale(t *testing.T) {
 	}
 }
 
+// swapReadRuntime replaces the read seam for one test.
+func swapReadRuntime(t *testing.T, reader func(string) (Runtime, error)) {
+	t.Helper()
+	original := readRuntime
+	readRuntime = reader
+	t.Cleanup(func() { readRuntime = original })
+}
+
+func TestAttachRuntimeRetriesTransientReadErrors(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer server.Close()
+	listen := strings.TrimPrefix(server.URL, "http://")
+
+	calls := 0
+	swapReadRuntime(t, func(string) (Runtime, error) {
+		calls++
+		if calls < runtimeReadAttempts {
+			return Runtime{}, errors.New("read runtime.json: sharing violation")
+		}
+		return Runtime{PID: 4242, Listen: listen}, nil
+	})
+
+	runtime, target, err := AttachRuntime(context.Background(), t.TempDir())
+	if err != nil {
+		t.Fatalf("AttachRuntime: %v", err)
+	}
+	if calls != runtimeReadAttempts {
+		t.Fatalf("read attempts = %d, want %d", calls, runtimeReadAttempts)
+	}
+	if runtime.PID != 4242 || target != server.URL {
+		t.Fatalf("runtime = %+v target = %q", runtime, target)
+	}
+}
+
+func TestAttachRuntimeDoesNotRetryMissingRuntime(t *testing.T) {
+	calls := 0
+	swapReadRuntime(t, func(string) (Runtime, error) {
+		calls++
+		return Runtime{}, fmt.Errorf("%w: runtime.json", ErrNoRuntime)
+	})
+
+	_, _, err := AttachRuntime(context.Background(), t.TempDir())
+	if !errors.Is(err, ErrNoRuntime) {
+		t.Fatalf("error = %v, want ErrNoRuntime", err)
+	}
+	if calls != 1 {
+		t.Fatalf("read attempts = %d, want 1 (missing runtime must not be retried)", calls)
+	}
+}
+
+func TestAttachRuntimeReportsPersistentReadFailure(t *testing.T) {
+	calls := 0
+	swapReadRuntime(t, func(string) (Runtime, error) {
+		calls++
+		return Runtime{}, errors.New("read runtime.json: sharing violation")
+	})
+
+	_, _, err := AttachRuntime(context.Background(), t.TempDir())
+	if err == nil {
+		t.Fatal("AttachRuntime accepted a permanently unreadable runtime.json")
+	}
+	if errors.Is(err, ErrNoRuntime) || errors.Is(err, ErrStaleRuntime) {
+		t.Fatalf("error = %v, want the underlying read error", err)
+	}
+	if calls != runtimeReadAttempts {
+		t.Fatalf("read attempts = %d, want %d", calls, runtimeReadAttempts)
+	}
+}
+
 func TestCheckHealthRejectsUnexpectedBody(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("starting"))
