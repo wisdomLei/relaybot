@@ -294,7 +294,8 @@ func TestMessagesPageShowsRecalledState(t *testing.T) {
 		t.Fatalf("status = %d", recorder.Code)
 	}
 	body := recorder.Body.String()
-	for _, want := range []string{"已撤回", "wechat:a/wxid_operator", "原始内容", "line-through"} {
+	// The strike-through moved from an inline style to the .recalled class.
+	for _, want := range []string{"已撤回", "wechat:a/wxid_operator", "原始内容", "clamp recalled"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("messages page missing %q", want)
 		}

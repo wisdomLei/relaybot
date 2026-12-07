@@ -38,38 +38,80 @@
   </form>
 </details>
 
-<div data-status-region>
-<h2 class="section-title">在线会话（{{len .Plugins}}）</h2>
-<p class="hint">插件进程通过扩展协议注册后出现在这里。外部启动的插件标记为“外部进程 / 未托管”；由宿主安装的包可以在这里停止、重启和查看日志。</p>
+<div data-status-region data-status-processes="plugin">
+<div class="section-head">
+  <h2 class="section-title">在线会话（{{len .Plugins}}）</h2>
+  <span class="section-note">状态每 5 秒自动刷新</span>
+</div>
+<p class="hint">插件进程通过扩展协议注册后出现在这里；刚启动、尚未注册的进程也会立即显示为“启动中”。外部启动的插件标记为“外部进程 / 未托管”；由宿主安装的包可以在这里启停、重启和查看日志。</p>
 {{if .Plugins}}
 <div class="entity-list">
   {{range .Plugins}}{{$plugin := .ID}}
-  <details class="entity-card" data-plugin-id="{{.ID}}" data-plugin-online="1">
+  <details class="entity-card" data-plugin-id="{{.ID}}" data-plugin-online="1" data-plugin-state="{{if .Registered}}registered{{else}}starting{{end}}">
     <summary>
       <span class="entity-title">
         <strong>{{.DisplayName}}</strong>
         <span class="muted mono">{{.ID}}</span>
       </span>
       <span class="entity-meta">
-        <span class="badge ok"><span class="dot"></span>在线</span>
+        {{if .Registered}}<span class="badge ok"><span class="dot"></span>在线</span>
+        {{else}}<span class="badge warn"><span class="dot"></span>启动中</span>{{end}}
         {{if .Managed}}<span class="badge ok">已安装 · 托管</span>{{else}}<span class="badge warn">外部进程 / 未托管</span>{{end}}
         {{if .InstallConflict}}<span class="badge err">版本不一致</span>{{end}}
         {{if .Autostart}}<span class="badge muted">开机自启</span>{{end}}
-        {{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span>{{else}}<span class="chip">黑名单</span>{{end}}
+        {{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span>{{else if .AccessMode}}<span class="chip">黑名单</span>{{end}}
       </span>
     </summary>
     <div class="entity-body">
       <dl class="facts">
         <dt>版本</dt><dd class="mono">{{if .Version}}{{.Version}}{{else}}—{{end}}</dd>
         <dt>运行时</dt><dd>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</dd>
+        {{if .Registered}}
         <dt>触发</dt><dd>{{if .Trigger}}<span class="mono">{{.Trigger}}</span>{{else}}<span class="muted">无触发词</span>{{end}}</dd>
         <dt>观察消息</dt><dd>{{if .Observers}}<span class="badge ok">是</span>{{else}}<span class="badge muted">否</span>{{end}}</dd>
         <dt>订阅事件</dt><dd>{{range .Events}}<span class="chip mono">{{.}}</span> {{else}}<span class="muted">—</span>{{end}}</dd>
         <dt>访问模式</dt><dd>{{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span> 仅列表中的会话可以调用{{else}}<span class="chip">黑名单</span> 列表中的会话不能调用{{end}}</dd>
+        {{end}}
+        {{if gt .ProcessPID 0}}<dt>进程 PID</dt><dd class="mono">{{.ProcessPID}}</dd>{{end}}
         <dt>运行方式</dt><dd>{{if .Managed}}已安装{{if .InstalledVersion}} <span class="mono">{{.InstalledVersion}}</span>{{end}}，由宿主 runner 管理{{if .Autostart}}，开机自启{{end}}{{else}}外部进程 / 未托管：宿主没有这个插件的安装记录{{end}}{{if .InstallConflict}}<br><span class="badge err">在线版本与安装版本不一致，当前为外部进程</span> <span class="muted">{{.InstallConflict}}</span>{{end}}</dd>
         <dt>上线时间</dt><dd class="mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</dd>
       </dl>
 
+      <div class="block">
+        <div class="block-head">
+          <h3>进程</h3>
+          <span class="cap">开关即运行状态</span>
+        </div>
+        {{if .Managed}}
+        <div class="lifecycle-bar">
+          <form method="post" action="/plugins/{{$plugin}}/stop" data-live-off data-confirm="停止后插件会退出，触发器和观察者不再收到消息。确认停止？">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="switch run-switch" type="submit" role="switch" aria-checked="true" aria-label="停止插件 {{.DisplayName}}">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">{{if .Registered}}运行中{{else}}启动中{{end}}<span class="switch-state">{{if .Registered}}点按停止{{else}}已启动，等待注册；点按停止{{end}}</span></span>
+            </button>
+          </form>
+          <form method="post" action="/plugins/{{$plugin}}/restart" data-live-off data-confirm="重启会先让插件退出再重新启动。确认重启？">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="sm" type="submit">重启</button>
+          </form>
+          <form method="post" action="/plugins/{{$plugin}}/autostart" data-live-off>
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+            <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启，宿主重启后自动拉起{{else}}已关闭，重启后需手动启动{{end}}</span></span>
+            </button>
+          </form>
+          <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}">查看日志</a>
+        </div>
+        <p class="hint">这个插件是宿主安装的包，进程由本机 runner 启动和停止。日志已并入统一的“日志”页，按来源筛选。</p>
+        {{else}}
+        <p class="hint">外部进程 / 未托管：这个插件是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供启动、停止、重启或日志。请在启动它的那个终端或服务管理器里管理。</p>
+        {{end}}
+      </div>
+
+      {{if .Registered}}
       <div class="block">
         <div class="block-head">
           <h3>数据权限</h3>
@@ -181,42 +223,6 @@
         {{end}}
       </div>
       <p class="hint">待审批的申请不会自己生效；拒绝也会记录下来，插件下次注册不会重新弹审批。改动即时生效，不需要插件重连。</p>
-
-      <div class="block">
-        <div class="block-head">
-          <h3>进程</h3>
-        </div>
-        {{if .Managed}}
-        <p class="hint">这个插件是宿主安装的包，进程由本机 runner 启动和停止。日志只在页面内只读展示，不提供包下载或目录浏览。</p>
-        <div class="lifecycle-bar">
-          <form method="post" action="/plugins/{{$plugin}}/stop" data-live-off data-confirm="停止后插件会退出，触发器和观察者不再收到消息。确认停止？">
-            <input type="hidden" name="csrf" value="{{$.CSRF}}">
-            <button class="sm danger" type="submit">停止</button>
-          </form>
-          <form method="post" action="/plugins/{{$plugin}}/restart" data-live-off data-confirm="重启会先让插件退出再重新启动。确认重启？">
-            <input type="hidden" name="csrf" value="{{$.CSRF}}">
-            <button class="sm" type="submit">重启</button>
-          </form>
-          <button class="sm" type="button" data-plugin-log-toggle="{{$plugin}}" aria-expanded="false">查看日志</button>
-        </div>
-        {{else}}
-        <p class="hint">外部进程 / 未托管：这个插件是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供启动、停止或重启。请在启动它的那个终端或服务管理器里管理。</p>
-        {{end}}
-        <div class="plugin-log-panel" data-plugin-log="{{$plugin}}" hidden>
-          <div class="row">
-            <label class="row row-tight"><span class="muted">行数</span>
-              <select data-plugin-log-tail>
-                <option value="200" selected>200</option>
-                <option value="500">500</option>
-                <option value="2000">2000</option>
-              </select>
-            </label>
-            <button class="sm" type="button" data-plugin-log-refresh="{{$plugin}}">刷新</button>
-            <label class="switch"><input type="checkbox" role="switch" class="switch-input" data-plugin-log-follow checked><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-label">自动跟随</span></label>
-            <span class="hint" data-plugin-log-status></span>
-          </div>
-          <pre class="plugin-log-view" data-plugin-log-view tabindex="0" aria-live="off"></pre>
-        </div>
       </div>
 
       <div class="block">
@@ -428,47 +434,6 @@
       {{end}}{{end}}
       </div>
 
-      <details class="section danger">
-        <summary>卸载插件</summary>
-        <p class="hint">卸载会删除这个插件在宿主里的全部记录：宿主服务授权、数据权限、会话名单、已保存的设置和安装记录。<strong>消息、会话、联系人和审计历史属于全局数据，不会被动。</strong>插件的私有数据目录按下面选的方式处置。</p>
-        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-live-off data-uninstall-form="{{$plugin}}" data-plugin-name="{{.DisplayName}}">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <fieldset class="fieldset-plain">
-            <legend class="hint mb-2">插件数据目录</legend>
-            <div class="choice-list">
-              <label class="choice">
-                <input type="radio" name="data" value="keep" checked>
-                <span class="choice-text">保留
-                  <span class="choice-note">数据目录原样留在原处，以后重新安装同一个插件可以继续用。</span>
-                </span>
-              </label>
-              <label class="choice">
-                <input type="radio" name="data" value="archive">
-                <span class="choice-text">归档
-                  <span class="choice-note">数据目录移出插件目录，改名后留在宿主的归档区，方便以后排查或恢复。</span>
-                </span>
-              </label>
-              <label class="choice">
-                <input type="radio" name="data" value="delete">
-                <span class="choice-text">清除
-                  <span class="choice-note">数据目录连同里面的全部内容一起删除，无法恢复。</span>
-                </span>
-              </label>
-            </div>
-          </fieldset>
-          <div class="uninstall-confirm" data-uninstall-confirm hidden>
-            <label class="field mt-3">
-              <span>已选择清除：请输入插件 ID <code>{{$plugin}}</code> 确认</span>
-              <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
-                     data-uninstall-input placeholder="{{$plugin}}">
-            </label>
-          </div>
-          <p class="hint mt-3">插件在线时会先请求它退出；插件没有在超时时间内退出，卸载会中止，数据不会被删除。请先确认插件进程能正常退出。</p>
-          <button class="sm danger" type="submit" data-uninstall-submit>卸载插件</button>
-          <p class="hint">结果会显示在页面顶部；失败时插件记录和数据保持原样。</p>
-        </form>
-      </details>
-
       {{if .Services}}
       <div class="block">
         <div class="block-head"><h3>服务页面</h3></div>
@@ -516,7 +481,56 @@
         {{end}}
       </div>
 
+      <details class="section danger">
+        <summary>卸载插件</summary>
+        <p class="hint">卸载会删除这个插件在宿主里的全部记录：宿主服务授权、数据权限、会话名单、已保存的设置和安装记录。<strong>消息、会话、联系人和审计历史属于全局数据，不会被动。</strong>插件的私有数据目录按下面选的方式处置。</p>
+        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-live-off data-uninstall-form="{{$plugin}}" data-plugin-name="{{.DisplayName}}">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <fieldset class="fieldset-plain">
+            <legend class="hint mb-2">插件数据目录</legend>
+            <div class="choice-list">
+              <label class="choice">
+                <input type="radio" name="data" value="keep" checked>
+                <span class="choice-text">保留
+                  <span class="choice-note">数据目录原样留在原处，以后重新安装同一个插件可以继续用。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="archive">
+                <span class="choice-text">归档
+                  <span class="choice-note">数据目录移出插件目录，改名后留在宿主的归档区，方便以后排查或恢复。</span>
+                </span>
+              </label>
+              <label class="choice">
+                <input type="radio" name="data" value="delete">
+                <span class="choice-text">清除
+                  <span class="choice-note">数据目录连同里面的全部内容一起删除，无法恢复。</span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="uninstall-confirm" data-uninstall-confirm hidden>
+            <label class="field mt-3">
+              <span>已选择清除：请输入插件 ID <code>{{$plugin}}</code> 确认</span>
+              <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
+                     data-uninstall-input placeholder="{{$plugin}}">
+            </label>
+          </div>
+          <p class="hint mt-3">插件在线时会先请求它退出；插件没有在超时时间内退出，卸载会中止，数据不会被删除。请先确认插件进程能正常退出。</p>
+          <button class="sm danger" type="submit" data-uninstall-submit>卸载插件</button>
+          <p class="hint">结果会显示在页面顶部；失败时插件记录和数据保持原样。</p>
+        </form>
+      </details>
+
       <p class="entity-note">宿主最多 5 秒内应用访问变更。</p>
+      {{else}}
+      <div class="card">
+        <div class="empty">
+          <strong>进程已启动，等待注册</strong>
+          插件通过扩展协议注册后，这里会显示触发器、数据权限、设置和工具；通常只需要几秒。
+        </div>
+      </div>
+      {{end}}
     </div>
   </details>
   {{end}}
@@ -530,7 +544,10 @@
 </div>
 {{end}}
 
-<h2 class="section-title">已安装（离线记录）</h2>
+<div class="section-head">
+  <h2 class="section-title">已安装（离线记录）</h2>
+  <span class="section-note">{{if .PluginRunnerAvailable}}运行状态每 5 秒自动刷新{{else}}本机 runner 不可用{{end}}</span>
+</div>
 <p class="hint">宿主已经安装、但当前没有在线会话的插件包。启动由本机 runner 完成；runner 不可用时只能手动启动插件进程。</p>
 {{if .PluginInstalls}}
 <div class="entity-list">
@@ -552,15 +569,30 @@
       <dl class="facts">
         <dt>安装版本</dt><dd class="mono">{{.Version}}</dd>
         <dt>运行时</dt><dd>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</dd>
+        <dt>开机自启</dt><dd>{{if .Autostart}}是{{else}}否{{end}}</dd>
         <dt>安装时间</dt><dd class="mono">{{if not .InstalledAt.IsZero}}{{timefmt .InstalledAt}}{{else}}—{{end}}</dd>
       </dl>
       <div class="lifecycle-bar">
         <form method="post" action="/plugins/{{$plugin}}/start" data-live-off>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="sm" type="submit" {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动插件进程"{{end}}>启动</button>
+          <button class="switch run-switch" type="submit" role="switch" aria-checked="false"
+                  {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动插件进程"{{end}}
+                  aria-label="启动插件 {{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">已停止<span class="switch-state">点按启动</span></span>
+          </button>
         </form>
-        {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
+        <form method="post" action="/plugins/{{$plugin}}/autostart" data-live-off>
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+          <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启{{else}}已关闭{{end}}</span></span>
+          </button>
+        </form>
+        <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}">查看日志</a>
       </div>
+      {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线插件不显示宿主服务、数据权限和设置；这些在插件注册上线后按插件 ID 合并显示在“在线会话”里。权限决定保存在宿主，插件下次注册时沿用。</p>
       <details class="section danger">
         <summary>卸载插件</summary>

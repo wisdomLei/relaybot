@@ -1,14 +1,14 @@
 {{define "login.html"}}{{template "head" .}}
 <div class="brand">
-  <span class="brand-mark">W</span>
-  <div><strong>RelayBot</strong><span class="brand-sub">Golem 宿主控制台</span></div>
+  <span class="brand-mark">R</span>
+  <div><strong>RelayBot</strong><span class="brand-sub">通道宿主控制台</span></div>
 </div>
 <h1>登录</h1>
-<p class="muted" style="margin-top:6px;">使用管理员账号进入控制台。</p>
+<p class="auth-lead">使用管理员账号进入控制台。</p>
 {{template "flash" .}}
 <form method="post" action="/login">
   <label class="field"><span>用户名</span><input type="text" name="username" autocomplete="username" placeholder="admin"></label>
   <label class="field"><span>密码</span><input type="password" name="password" required autocomplete="current-password"></label>
-  <button class="primary" type="submit" style="width:100%;">登录</button>
+  <button class="primary btn-block" type="submit">登录</button>
 </form>
 {{template "foot" .}}{{end}}

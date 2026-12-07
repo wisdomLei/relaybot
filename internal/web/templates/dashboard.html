@@ -13,32 +13,34 @@
 
 <div class="stat-grid">
   <div class="stat">
-    <div class="label">宿主</div>
-    <div class="value"><span class="status-dot on">运行中</span></div>
-    <div class="note">v{{.Host.Version}} · 已运行 {{.Host.Uptime}}</div>
+    <div class="label"><span class="status-dot on">运行中</span></div>
+    <div class="value">宿主</div>
+    <div class="note">v{{.Host.Version}} · 已运行 <span data-status-uptime>{{.Host.Uptime}}</span></div>
   </div>
   <div class="stat">
-    <div class="label">渠道</div>
+    <div class="label">渠道在线</div>
     <div class="value"><span data-status-channels>{{.ChannelsOnline}} / {{.ChannelsTotal}}</span></div>
     <div class="note">在线 / 已注册，状态由适配器上报</div>
   </div>
   <div class="stat">
-    <div class="label">插件</div>
+    <div class="label">在线插件</div>
     <div class="value"><span data-status-plugins>{{.PluginsOnline}}</span></div>
-    <div class="note">当前在线插件进程</div>
+    <div class="note">当前已注册的插件会话</div>
   </div>
 </div>
 
 <div class="card">
-  <div class="card-head"><h2>宿主状态</h2></div>
-  <table>
-    <tr><th class="narrow">项目</th><th>值</th></tr>
-    <tr><td class="narrow">版本</td><td class="mono">v{{.Host.Version}}</td></tr>
-    <tr><td class="narrow">启动时间</td><td>{{timefmt .Host.StartedAt}}</td></tr>
-    <tr><td class="narrow">已运行</td><td data-status-uptime>{{.Host.Uptime}}</td></tr>
-    <tr><td class="narrow">控制台监听</td><td class="mono">{{.Host.ListenAddr}}{{if .Host.BindLAN}} <span class="badge warn">内网可达</span>{{end}}</td></tr>
-    <tr><td class="narrow">扩展协议</td><td>{{if .Host.ExtensionEnabled}}<span class="badge ok"><span class="dot"></span>已启用</span> <span class="muted mono">/v1</span>{{else}}<span class="badge muted">未启用</span>{{end}}</td></tr>
-  </table>
+  <div class="card-head">
+    <h2>宿主状态</h2>
+    <span class="muted">面板 v{{.Host.Version}}</span>
+  </div>
+  <dl class="facts facts-inline">
+    <dt>版本</dt><dd class="mono">v{{.Host.Version}}</dd>
+    <dt>启动时间</dt><dd>{{timefmt .Host.StartedAt}}</dd>
+    <dt>已运行</dt><dd>{{.Host.Uptime}}</dd>
+    <dt>控制台监听</dt><dd class="mono">{{.Host.ListenAddr}}{{if .Host.BindLAN}} <span class="badge warn">内网可达</span>{{end}}</dd>
+    <dt>扩展协议</dt><dd>{{if .Host.ExtensionEnabled}}<span class="badge ok"><span class="dot"></span>已启用</span> <span class="muted mono">/v1</span>{{else}}<span class="badge muted">未启用</span>{{end}}</dd>
+  </dl>
 </div>
 
 <div class="grid-2" data-status-region>
@@ -48,6 +50,7 @@
       <span class="muted">共 {{.ChannelsTotal}} 个渠道</span>
     </div>
     {{if .ChannelRows}}
+    <div class="table-frame">
     <table data-status-channels-table>
       <tr><th>适配器</th><th>渠道</th><th>机器人账号</th><th>状态</th><th>自</th></tr>
       {{range .ChannelRows}}
@@ -69,6 +72,7 @@
       </tr>
       {{end}}
     </table>
+    </div>
     {{else}}
     <div class="empty">
       <strong>还没有渠道</strong>
@@ -83,6 +87,7 @@
       <a class="btn sm ghost" href="/plugins">查看全部</a>
     </div>
     {{if .Plugins}}
+    <div class="table-frame">
     <table data-status-plugins-table>
       <tr><th>插件</th><th>触发</th><th>访问模式</th><th>工具</th><th>上线</th></tr>
       {{range .Plugins}}
@@ -98,6 +103,7 @@
       </tr>
       {{end}}
     </table>
+    </div>
     {{else}}
     <div class="empty">
       <strong>没有插件在线</strong>

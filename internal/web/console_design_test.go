@@ -235,12 +235,27 @@ func TestNonBinaryControlsAreNotSwitches(t *testing.T) {
 			t.Fatalf("the uninstall data disposition is no longer a radio group: missing %q", want)
 		}
 	}
-	// The immediate-effect log follow toggle, however, is a switch.
-	if !strings.Contains(adapters, `type="checkbox" role="switch" class="switch-input" data-adapter-log-follow`) {
-		t.Fatal("the log auto-follow toggle is not a switch")
+	// The process lifecycle is binary, so a managed card offers a switch as its
+	// primary control. Restart stays a smaller secondary action beside it, and
+	// the autostart flag is a switch of its own. The per-card log viewer is
+	// gone: the card links to the unified log window instead.
+	for _, want := range []string{
+		`class="switch run-switch" type="submit" role="switch" aria-checked="true"`,
+		`action="/adapters/wechat-adapter/stop"`,
+		`action="/adapters/wechat-adapter/restart"`,
+		`action="/adapters/wechat-adapter/autostart"`,
+		`name="autostart" value="1"`,
+		`href="/logs?source=adapter:wechat-adapter"`,
+	} {
+		if !strings.Contains(adapters, want) {
+			t.Fatalf("the adapter lifecycle controls are missing %q", want)
+		}
 	}
-	if !strings.Contains(plugins, `type="checkbox" role="switch" class="switch-input" data-plugin-log-follow`) {
-		t.Fatal("the plugin log auto-follow toggle is not a switch")
+	if strings.Contains(adapters, "data-adapter-log") {
+		t.Fatal("the adapter card still carries a per-card log viewer")
+	}
+	if strings.Contains(plugins, "data-plugin-log") {
+		t.Fatal("the plugin card still carries a per-card log viewer")
 	}
 }
 

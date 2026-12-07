@@ -18,36 +18,35 @@
 {{if .Actor}}
 <aside class="sidebar">
   <div class="brand">
-    <span class="brand-mark">W</span>
+    <span class="brand-mark">R</span>
     <div><strong>RelayBot</strong><span class="brand-sub">通道宿主控制台</span></div>
   </div>
-  <nav class="nav">
+  <nav class="nav" aria-label="主导航">
     <div class="nav-group">
       <div class="nav-label">运行</div>
-      <a class="nav-item {{if eq .Nav "dashboard"}}active{{end}}" href="/"><svg class="nav-ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>总览</a>
-      <a class="nav-item {{if eq .Nav "messages"}}active{{end}}" href="/messages"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-5.5A8 8 0 1 1 21 12z"/></svg>消息</a>
+      <a class="nav-item {{if eq .Nav "dashboard"}}active{{end}}" href="/"><svg class="nav-ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg><span>总览</span></a>
+      <a class="nav-item {{if eq .Nav "messages"}}active{{end}}" href="/messages"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-5.5A8 8 0 1 1 21 12z"/></svg><span>消息</span></a>
     </div>
     <div class="nav-group">
       <div class="nav-label">扩展</div>
-      <a class="nav-item {{if eq .Nav "adapters"}}active{{end}}" href="/adapters"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3"/><path d="M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></svg>适配器</a>
-      <a class="nav-item {{if eq .Nav "plugins"}}active{{end}}" href="/plugins"><svg class="nav-ico" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13v7M13 16.5h7"/></svg>插件</a>
+      <a class="nav-item {{if eq .Nav "adapters"}}active{{end}}" href="/adapters"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 7V3M15 7V3"/><path d="M7 7h10v4a5 5 0 0 1-10 0z"/><path d="M12 16v5"/></svg><span>适配器</span></a>
+      <a class="nav-item {{if eq .Nav "plugins"}}active{{end}}" href="/plugins"><svg class="nav-ico" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><path d="M16.5 13v7M13 16.5h7"/></svg><span>插件</span></a>
     </div>
     <div class="nav-group">
       <div class="nav-label">管理</div>
-      <a class="nav-item {{if eq .Nav "access"}}active{{end}}" href="/access"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>访问控制</a>
-      <a class="nav-item {{if eq .Nav "audit"}}active{{end}}" href="/audit"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 5h9a2 2 0 0 1 2 2v13H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3z"/><path d="M9 3v4M9 12h7M9 16h5"/></svg>审计</a>
+      <a class="nav-item {{if eq .Nav "access"}}active{{end}}" href="/access"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg><span>访问控制</span></a>
+      <a class="nav-item {{if eq .Nav "audit"}}active{{end}}" href="/audit"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M9 5h9a2 2 0 0 1 2 2v13H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3z"/><path d="M9 3v4M9 12h7M9 16h5"/></svg><span>审计</span></a>
     </div>
     <div class="nav-group">
       <div class="nav-label">诊断</div>
-      <a class="nav-item {{if eq .Nav "logs"}}active{{end}}" href="/logs"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 10l2 2-2 2M12 14h4"/></svg>日志</a>
-      <a class="nav-item {{if eq .Nav "data"}}active{{end}}" href="/data"><svg class="nav-ico" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>数据</a>
+      <a class="nav-item {{if eq .Nav "logs"}}active{{end}}" href="/logs"><svg class="nav-ico" viewBox="0 0 24 24"><path d="M4 5h16v14H4z"/><path d="M8 10l2 2-2 2M12 14h4"/></svg><span>日志</span></a>
+      <a class="nav-item {{if eq .Nav "data"}}active{{end}}" href="/data"><svg class="nav-ico" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg><span>数据</span></a>
     </div>
   </nav>
   <div class="sidebar-foot">
     <div class="who">
       <span class="avatar">{{printf "%.1s" .Actor}}</span>
-      <strong>{{.Actor}}</strong>
-      <span class="version">v{{.Version}}</span>
+      <div class="who-text"><strong>{{.Actor}}</strong><span class="version">面板 v{{.Version}}</span></div>
     </div>
     <div class="foot-actions">
       <button class="icon theme-btn" type="button" data-theme-toggle data-theme-mode="system" title="切换主题" aria-label="切换主题">
@@ -105,7 +104,7 @@
       </table>
     </section>
     {{end}}
-    <div class="row-between" style="margin-top:14px;">
+    <div class="row-between mt-3">
       <button type="button" class="danger" data-capability-deny-all>全部拒绝</button>
       <button type="submit" class="primary">确认授权</button>
     </div>
@@ -113,10 +112,10 @@
 </dialog>
 <script src="/assets/capabilities.js?v={{.Version}}" defer></script>
 {{end}}
-<button class="log-fab" type="button" data-log-open aria-label="打开运行日志">log</button>
-<div class="log-sheet" data-log-sheet aria-hidden="true">
+<button class="log-fab" type="button" data-log-open aria-label="打开运行日志"><span class="log-fab-dot"></span>运行日志</button>
+<div class="log-sheet" data-log-sheet data-logger aria-hidden="true">
   <div class="log-sheet-head">
-    <div class="log-term-title"><strong>relaybot.log</strong><span class="log-term-meta">tail -n 200</span></div>
+    <div class="log-term-title"><strong>运行日志</strong><span class="log-term-meta">宿主 · relaybot.log</span></div>
     <div class="log-toolbar">
       <select data-log-level title="日志级别">
         <option value="">全部级别</option>
@@ -127,6 +126,7 @@
       </select>
       <input type="search" data-log-search placeholder="grep 已加载日志…">
       <span class="log-count" data-log-count></span>
+      <a class="log-open-page" href="/logs">完整日志</a>
     </div>
     <button class="log-close" type="button" data-log-close title="关闭" aria-label="关闭日志">
       <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
@@ -137,6 +137,7 @@
 {{/* Last on purpose: save.js installs its submit listener after every page
      script has installed its own, so a form another script refuses stays
      refused. */}}
+<script src="/assets/logs.js?v={{.Version}}" defer></script>
 <script src="/assets/save.js?v={{.Version}}" defer></script>
 {{end}}
 </body>

@@ -35,7 +35,7 @@
       <label class="field"><span>起始日期</span><input type="date" name="from" value="{{.MessageFrom}}"></label>
       <label class="field"><span>结束日期</span><input type="date" name="to" value="{{.MessageTo}}"></label>
     </div>
-    <div class="row" style="margin-top:4px;">
+    <div class="row mt-1">
       <button class="primary" type="submit">查询</button>
       <a class="btn ghost" href="/messages">重置</a>
       <span class="muted">共 {{.MessageTotal}} 条</span>
@@ -44,20 +44,20 @@
 </div>
 
 <div class="card flush">
-  <div class="table-wrap" style="border:0;border-radius:0;">
+  <div class="table-wrap flush-frame">
     <table>
       <thead><tr><th>时间</th><th>渠道</th><th>会话</th><th>发送者</th><th>方向</th><th>内容</th><th>触发插件</th><th>状态</th></tr></thead>
       <tbody>
       {{range $index, $message := .Messages}}
       <tr>
-        <td class="muted mono" style="white-space:nowrap;">{{timefmt .Timestamp}}</td>
+        <td class="muted mono nowrap">{{timefmt .Timestamp}}</td>
         <td class="mono">{{if .ChannelID}}{{.ChannelID}}{{else}}<span class="muted">—</span>{{end}}</td>
         <td><div class="clamp-sm" title="{{.ConversationName}} {{.ConversationID}}">{{.ConversationName}}{{if .ConversationName}} {{end}}<span class="muted mono">{{.ConversationID}}</span></div></td>
         <td><div class="clamp-sm" title="{{.SenderName}} {{.SenderID}}">{{.SenderName}}{{if .SenderName}} {{end}}<span class="muted mono">{{.SenderID}}</span></div></td>
         <td>{{if eq .Direction "outbound"}}<span class="badge">发送</span>{{else}}<span class="badge muted">收到</span>{{end}}</td>
         <td>
           {{if .Recalled}}<div><span class="badge err">已撤回</span>{{if .RecalledBy}} <span class="muted mono">{{.RecalledBy}}</span>{{end}}{{if .RecalledAt}} <span class="muted mono">{{timefmt .RecalledAt}}</span>{{end}}{{if .RecallReason}} <span class="muted">{{.RecallReason}}</span>{{end}}</div>{{end}}
-          <div class="clamp" title="{{.Body}}"{{if .Recalled}} style="text-decoration:line-through;opacity:.65;"{{end}}>{{truncate .Body 120}}</div>
+          <div class="clamp{{if .Recalled}} recalled{{end}}" title="{{.Body}}">{{truncate .Body 120}}</div>
           {{/* Mentions, reply-to and the complete quote are stored as JSON on
                the row; messages.js expands them with textContent only. */}}
           <div class="message-extra" data-message-extra

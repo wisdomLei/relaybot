@@ -257,6 +257,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: var(--space-5) 0; }
   font-weight: 700; font-size: var(--fs-xs);
 }
 .sidebar-foot .version { font-family: var(--mono); }
+.who-text { display: flex; flex-direction: column; min-width: 0; }
 .sidebar-foot form { margin: 0; }
 .foot-actions { display: flex; align-items: center; gap: var(--space-1); }
 
@@ -357,6 +358,10 @@ label.field > span, .field > .field-label {
   display: block; font-size: var(--fs-sm); line-height: var(--lh-sm);
   color: var(--muted); margin-bottom: var(--space-2);
 }
+/* A field whose label sits beside its control, for one short select in a row
+   of toolbar controls. */
+label.field.field-inline { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+label.field.field-inline > span { margin-bottom: 0; white-space: nowrap; }
 /* .field is also used as a plain block wrapper (a settings field whose control
    is a switch carries its own label), so it needs the same spacing. */
 div.field { margin-bottom: var(--space-4); }
@@ -632,6 +637,10 @@ details.entity-card > summary:hover { background: var(--surface-2); }
 .facts dt { color: var(--muted); white-space: nowrap; line-height: var(--lh-sm); }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; line-height: var(--lh-sm); }
 .facts dd .muted { font-size: var(--fs-xs); line-height: var(--lh-xs); }
+/* The same fact list laid out as evenly spaced tiles instead of label/value
+   rows, for a card whose facts each deserve their own column. */
+.facts.facts-inline { grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.facts.facts-inline dt { margin-bottom: calc(var(--space-1) * -1); }
 
 /* A control and its own save button stay together: the field takes the width
    it needs and the button follows immediately, so a 260px input is not paired
@@ -784,6 +793,15 @@ details.tool-invoke[open] > summary::before { content: "▾"; }
 /* ---- plugin page: scopes, lifecycle, uninstall ----------------------------- */
 .section-title { font-size: var(--fs-md); line-height: var(--lh-md); margin: var(--space-8) 0 var(--space-3); }
 .section-title:first-of-type { margin-top: 0; }
+/* A titled band between the big groups of a page: the heading and a short
+   caption on the baseline, so the list below reads as one unit. */
+.section-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-8);
+}
+.section-head .section-title { margin: 0; }
+.section-head + .hint { margin-top: calc(var(--space-2) * -1); }
+.section-note { color: var(--muted); font-size: var(--fs-xs); line-height: var(--lh-xs); }
 .scope-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .scope-box {
   border: 1px solid var(--line); border-radius: var(--radius);
@@ -832,6 +850,10 @@ details.tool-invoke[open] > summary::before { content: "▾"; }
 .confirm-dialog p { font-size: var(--fs-sm); margin: 0; }
 .lifecycle-bar { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; margin-top: var(--space-3); }
 .lifecycle-bar form { margin: 0; }
+/* The run/stop switch is the primary control of a process card, so its label
+   is one step stronger than the autostart switch beside it. */
+.lifecycle-bar .run-switch .switch-label { font-weight: var(--weight-semibold); }
+.lifecycle-bar > .btn { margin-left: auto; }
 button[disabled], .btn[disabled] { opacity: .55; cursor: not-allowed; }
 button[disabled]:hover, .btn[disabled]:hover { border-color: var(--line-strong); background: var(--surface); }
 .plugin-log-panel { margin-top: var(--space-3); }
@@ -1089,6 +1111,10 @@ form.inline { display: inline; margin: 0; }
   transition: opacity .18s ease, transform .18s ease;
 }
 .log-fab::before { content: "$"; color: #58a6ff; margin-right: var(--space-2); }
+.log-fab-dot {
+  display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: #3fb950; margin-right: var(--space-2); vertical-align: middle;
+}
 .log-fab:hover { border-color: #4b5563; background: #1a212c; }
 .log-fab.hidden { opacity: 0; transform: translateY(10px); pointer-events: none; }
 .log-sheet {
@@ -1125,6 +1151,7 @@ form.inline { display: inline; margin: 0; }
 .log-toolbar input[type=search] { flex: 1 1 200px; max-width: 360px; }
 .log-toolbar input[type=search]::placeholder { color: #6e7681; }
 .log-count { color: #6e7681; font-family: var(--mono); font-size: var(--fs-xs); white-space: nowrap; }
+.log-open-page { color: #79c0ff; font-size: var(--fs-xs); white-space: nowrap; }
 .log-close {
   position: absolute; top: var(--space-2); right: var(--space-3);
   width: var(--log-close-size); height: var(--log-close-size); padding: 0;
@@ -1139,7 +1166,7 @@ form.inline { display: inline; margin: 0; }
   background: transparent; color: #c9d1d9; scrollbar-color: #30363d transparent;
 }
 .log-line {
-  display: grid; grid-template-columns: 90px 54px 116px minmax(0, 1fr);
+  display: grid; grid-template-columns: 90px 54px 116px 104px minmax(0, 1fr);
   gap: var(--space-3); padding: var(--optical-1) 0; border: 0;
 }
 .log-line:hover { background: rgba(110, 118, 129, .10); }
@@ -1150,6 +1177,12 @@ form.inline { display: inline; margin: 0; }
 .log-line .lv.WARN { color: #d29922; }
 .log-line .lv.ERROR, .log-line .lv.RAW { color: #f85149; }
 .log-line .src { color: #79c0ff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* One colour per source kind, so a mixed tail reads as host / adapter / plugin
+   at a glance. The label itself already names the source. */
+.log-line .src.source-host { color: #8b949e; }
+.log-line .src.source-adapter { color: #79c0ff; }
+.log-line .src.source-plugin { color: #d2a8ff; }
+.log-line .comp { color: #8b949e; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .log-line .msg { white-space: pre-wrap; word-break: break-word; min-width: 0; color: #c9d1d9; }
 .log-line .attrs { color: #8b949e; font-size: var(--fs-xs); margin-left: var(--space-3); }
 .log-line .attrs span { margin-right: var(--space-3); }
@@ -1181,6 +1214,13 @@ footer {
    --space-3 below itself, and this pulls the caption back by one step. */
 .section-title + .hint { margin-top: calc(var(--space-2) * -1); }
 .mb-0 { margin-bottom: 0; }
+/* One-line helpers the templates used to spell with an inline style. */
+.auth-lead { color: var(--muted); margin-top: var(--space-1); margin-bottom: var(--space-5); }
+.btn-block { width: 100%; }
+.nowrap { white-space: nowrap; }
+.recalled { text-decoration: line-through; opacity: .65; }
+/* A table that already sits inside a borderless, padded-to-zero card. */
+.flush-frame { border: 0; border-radius: 0; }
 .mb-2 { margin-bottom: var(--space-2); }
 .mb-3 { margin-bottom: var(--space-3); }
 /* A file input is a wide control; it stops earlier than --field-max because
@@ -1216,7 +1256,7 @@ footer {
   .content-inner { padding: var(--space-5) var(--space-4) var(--space-10); }
   .page-head { margin-bottom: var(--space-5); }
   .log-line { grid-template-columns: 76px 46px minmax(0, 1fr); gap: var(--space-2); }
-  .log-line .src { display: none; }
+  .log-line .src, .log-line .comp { display: none; }
   /* A closed sheet is translated below the viewport but still takes part in
      the scrollable overflow area, which would widen the document on a phone.
      Containing it keeps the page itself free of horizontal scrolling. */

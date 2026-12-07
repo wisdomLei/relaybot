@@ -2,7 +2,7 @@
 <div class="page-head">
   <div>
     <h1>适配器</h1>
-    <div class="sub">按适配器进程分组；一个进程可以注册多个渠道</div>
+    <div class="sub">按适配器进程分组；一个进程可以注册多个渠道。开关就是运行状态。</div>
   </div>
 </div>
 {{template "flash" .}}
@@ -38,20 +38,24 @@
   </form>
 </details>
 
-<div data-status-region>
-<h2 class="section-title">在线进程（{{len .AdapterProcesses}}）</h2>
-<p class="hint">适配器进程通过扩展协议注册后出现在这里。由宿主安装的包可以在这里停止、重启和查看日志；外部启动的适配器标记为“外部进程 / 未托管”。</p>
+<div data-status-region data-status-processes="adapter">
+<div class="section-head">
+  <h2 class="section-title">在线进程（{{len .AdapterProcesses}}）</h2>
+  <span class="section-note">状态每 5 秒自动刷新</span>
+</div>
+<p class="hint">适配器进程通过扩展协议注册后出现在这里；刚启动、尚未注册的进程也会立即显示为“启动中”。由宿主安装的包可以在这里启停、重启和查看日志；外部启动的适配器标记为“外部进程 / 未托管”。</p>
 {{if .AdapterProcesses}}
 <div class="entity-list">
   {{range .AdapterProcesses}}
-  <details class="entity-card" data-process-id="{{.ID}}">
+  <details class="entity-card" data-process-id="{{.ID}}" data-process-online="1" data-process-state="{{if .Registered}}registered{{else}}starting{{end}}">
     <summary>
       <span class="entity-title">
         <strong>{{.DisplayName}}</strong>
         <span class="muted mono">{{.ID}}</span>
       </span>
       <span class="entity-meta">
-        <span class="badge ok"><span class="dot"></span>在线</span>
+        {{if .Registered}}<span class="badge ok"><span class="dot"></span>在线</span>
+        {{else}}<span class="badge warn"><span class="dot"></span>启动中</span>{{end}}
         {{if .Version}}<span class="badge muted mono">v{{.Version}}</span>{{end}}
         {{if .Managed}}<span class="badge ok">已安装 · 托管</span>{{else}}<span class="badge warn">外部进程 / 未托管</span>{{end}}
         {{if .InstallConflict}}<span class="badge err">版本不一致</span>{{end}}
@@ -63,6 +67,7 @@
       <dl class="facts">
         <dt>上线于</dt>
         <dd class="mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</dd>
+        {{if gt .ProcessPID 0}}<dt>进程 PID</dt><dd class="mono">{{.ProcessPID}}</dd>{{end}}
         {{if .Remote}}<dt>来源</dt><dd class="mono">{{.Remote}}</dd>{{end}}
         <dt>运行方式</dt>
         <dd>{{if .Managed}}已安装{{if .InstalledVersion}} <span class="mono">{{.InstalledVersion}}</span>{{end}}，由宿主 runner 管理{{if .Autostart}}，开机自启{{end}}{{else}}外部进程 / 未托管：宿主没有这个适配器的安装记录{{end}}{{if .InstallConflict}}<br><span class="badge err">在线版本与安装版本不一致，当前为外部进程</span> <span class="muted">{{.InstallConflict}}</span>{{end}}</dd>
@@ -70,38 +75,35 @@
 
       <div class="block">
         <div class="block-head">
-          <h3>进程</h3>
+          <h3>进程控制</h3>
+          <span class="cap">开关即运行状态</span>
         </div>
         {{if .Managed}}
-        <p class="hint">这个适配器是宿主安装的包，进程由本机 runner 启动和停止。日志只在页面内只读展示，不提供包下载或目录浏览。</p>
         <div class="lifecycle-bar">
           <form method="post" action="/adapters/{{.ID}}/stop" data-live-off data-confirm="停止后适配器会退出，所有渠道离线，消息收发中断。确认停止？">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
-            <button class="sm danger" type="submit">停止</button>
+            <button class="switch run-switch" type="submit" role="switch" aria-checked="true" aria-label="停止适配器 {{.DisplayName}}">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">{{if .Registered}}运行中{{else}}启动中{{end}}<span class="switch-state">{{if .Registered}}点按停止{{else}}已启动，等待注册；点按停止{{end}}</span></span>
+            </button>
           </form>
           <form method="post" action="/adapters/{{.ID}}/restart" data-live-off data-confirm="重启会先让适配器退出再重新启动，期间渠道短暂离线。确认重启？">
             <input type="hidden" name="csrf" value="{{$.CSRF}}">
             <button class="sm" type="submit">重启</button>
           </form>
-          <button class="sm" type="button" data-adapter-log-toggle="{{.ID}}" aria-expanded="false">查看日志</button>
+          <form method="post" action="/adapters/{{.ID}}/autostart" data-live-off>
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+            <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启，宿主重启后自动拉起{{else}}已关闭，重启后需手动启动{{end}}</span></span>
+            </button>
+          </form>
+          <a class="btn sm ghost" href="/logs?source=adapter:{{.ID}}">查看日志</a>
         </div>
-        <div class="adapter-log-panel" data-adapter-log="{{.ID}}" hidden>
-          <div class="row">
-            <label class="row row-tight"><span class="muted">行数</span>
-              <select data-adapter-log-tail>
-                <option value="200" selected>200</option>
-                <option value="500">500</option>
-                <option value="2000">2000</option>
-              </select>
-            </label>
-            <button class="sm" type="button" data-adapter-log-refresh="{{.ID}}">刷新</button>
-            <label class="switch"><input type="checkbox" role="switch" class="switch-input" data-adapter-log-follow checked><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span><span class="switch-label">自动跟随</span></label>
-            <span class="hint" data-adapter-log-status></span>
-          </div>
-          <pre class="plugin-log-view" data-adapter-log-view tabindex="0" aria-live="off"></pre>
-        </div>
+        <p class="hint">日志已并入统一的“日志”页，按来源筛选；这里不再单独展示。</p>
         {{else}}
-        <p class="hint">外部进程 / 未托管：这个适配器是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供停止、重启或查看日志。请在启动它的那个终端或服务管理器里管理。</p>
+        <p class="hint">外部进程 / 未托管：这个适配器是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供启动、停止、重启或日志。请在启动它的那个终端或服务管理器里管理。</p>
         {{end}}
       </div>
 
@@ -111,13 +113,19 @@
       </div>
       {{end}}
 
+      {{if .Channels}}
+      <div class="block">
+        <div class="block-head">
+          <h3>渠道（{{len .Channels}}）</h3>
+          <span class="cap">账号、触发模式与登录</span>
+        </div>
       {{range .Channels}}
       {{/* Not a live region: the block carries the login panel, whose poll
            timers login.js binds once at load. Replacing the node would leave
            those timers pointing at detached DOM. Only the mode label below is
            swapped after a save. */}}
-      <div class="panel mt-3" data-channel-id="{{.ID}}">
-        <div class="panel-head">
+      <div class="panel channel-block" data-channel-id="{{.ID}}">
+        <div class="panel-head channel-head">
           <strong>{{.Name}}</strong>
           <span class="muted mono">{{.ID}}</span>
           <span class="spacer"></span>
@@ -252,8 +260,10 @@
         </div>
         {{end}}
       </div>
+      {{end}}
+      </div>
       {{else}}
-      <p class="muted mt-3">该适配器尚未上报渠道。</p>
+      <p class="muted mt-3">{{if .Registered}}该适配器尚未上报渠道。{{else}}进程已启动，等待适配器注册渠道…{{end}}</p>
       {{end}}
 
       {{if .Managed}}
@@ -311,7 +321,10 @@
 </div>
 {{end}}
 
-<h2 class="section-title">已安装（离线记录）</h2>
+<div class="section-head">
+  <h2 class="section-title">已安装（离线记录）</h2>
+  <span class="section-note">{{if .AdapterRunnerAvailable}}运行状态每 5 秒自动刷新{{else}}本机 runner 不可用{{end}}</span>
+</div>
 <p class="hint">宿主已经安装、但当前没有在线进程的适配器包。启动由本机 runner 完成；runner 不可用时只能手动启动适配器进程。</p>
 {{if .AdapterInstalls}}
 <div class="entity-list">
@@ -339,10 +352,24 @@
       <div class="lifecycle-bar">
         <form method="post" action="/adapters/{{$adapter}}/start" data-live-off>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="sm" type="submit" {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动适配器进程"{{end}}>启动</button>
+          <button class="switch run-switch" type="submit" role="switch" aria-checked="false"
+                  {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动适配器进程"{{end}}
+                  aria-label="启动适配器 {{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">已停止<span class="switch-state">点按启动</span></span>
+          </button>
         </form>
-        {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个适配器，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
+        <form method="post" action="/adapters/{{$adapter}}/autostart" data-live-off>
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+          <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启{{else}}已关闭{{end}}</span></span>
+          </button>
+        </form>
+        <a class="btn sm ghost" href="/logs?source=adapter:{{$adapter}}">查看日志</a>
       </div>
+      {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个适配器，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线适配器不显示渠道和登录入口；进程上线后按适配器 ID 合并显示在“在线进程”里。</p>
       <details class="section danger">
         <summary>卸载适配器</summary>

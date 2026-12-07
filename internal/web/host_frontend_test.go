@@ -146,7 +146,7 @@ func TestAdapterScriptsAreServed(t *testing.T) {
 		}
 	}
 	script := readAsset(t, "adapters.js")
-	for _, want := range []string{"/adapters/", "data-adapter-log", "data-uninstall-form"} {
+	for _, want := range []string{"data-adapter-name", "data-uninstall-form", "data-confirm"} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("adapters.js missing %q", want)
 		}
