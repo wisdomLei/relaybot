@@ -302,6 +302,10 @@ func (s *Supervisor) startProcess(ctx context.Context, request StartRequest, ent
 	cmd.Env = childEnvironment(request.Env)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
+	// On Windows hide the child's console window; this is the single start
+	// path shared by adapters and process plugins, so both are covered. It is
+	// a no-op on other platforms.
+	configureHidden(cmd)
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		s.mu.Unlock()
