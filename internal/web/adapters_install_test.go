@@ -25,6 +25,8 @@ type fakeAdapterController struct {
 	logs        string
 	installed   []AdapterInstallView
 	runner      bool
+	status      map[string]AdapterProcessStatus
+	autostarts  map[string]bool
 }
 
 func (f *fakeAdapterController) InstallPackage(_ context.Context, zipPath string) (AdapterInstallView, error) {
@@ -60,6 +62,18 @@ func (f *fakeAdapterController) Restart(context.Context, string) error {
 
 func (f *fakeAdapterController) Logs(context.Context, string, int) (string, error) {
 	return f.logs, nil
+}
+
+func (f *fakeAdapterController) Status(_ context.Context, adapterID string) (AdapterProcessStatus, error) {
+	return f.status[adapterID], nil
+}
+
+func (f *fakeAdapterController) SetAutostart(_ context.Context, adapterID string, autostart bool) error {
+	if f.autostarts == nil {
+		f.autostarts = make(map[string]bool)
+	}
+	f.autostarts[adapterID] = autostart
+	return nil
 }
 
 func (f *fakeAdapterController) Uninstall(_ context.Context, adapterID, disposition string) error {
@@ -248,7 +262,10 @@ func TestLoadAdapterInstallsMergesOnlineCards(t *testing.T) {
 		},
 	})
 	processes := []AdapterProcessView{{ID: "wechat", Version: "1.1.0"}}
-	offline := server.loadAdapterInstalls(context.Background(), processes)
+	offline, starting := server.loadAdapterInstalls(context.Background(), processes)
+	if len(starting) != 0 {
+		t.Fatalf("no runner process is up, starting = %+v", starting)
+	}
 	if !processes[0].Installed || !processes[0].Managed || !processes[0].Autostart ||
 		processes[0].InstalledVersion != "1.0.0" ||
 		!strings.Contains(processes[0].InstallConflict, "1.0.0") {

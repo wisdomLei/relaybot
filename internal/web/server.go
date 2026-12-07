@@ -213,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /plugins/{pluginId}/start", s.auth(s.handlePluginStart))
 	mux.HandleFunc("POST /plugins/{pluginId}/stop", s.auth(s.handlePluginStop))
 	mux.HandleFunc("POST /plugins/{pluginId}/restart", s.auth(s.handlePluginRestart))
+	mux.HandleFunc("POST /plugins/{pluginId}/autostart", s.auth(s.handlePluginAutostart))
 	mux.HandleFunc("GET /plugins/{pluginId}/logs", s.auth(s.handlePluginLogs))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes", s.auth(s.handlePluginAccessAdd))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes/delete", s.auth(s.handlePluginAccessDelete))
@@ -268,6 +269,7 @@ func (s *Server) Handler() http.Handler {
 	adapterMux.Handle("POST /adapters/{adapterId}/start", s.auth(s.handleAdapterStart))
 	adapterMux.Handle("POST /adapters/{adapterId}/stop", s.auth(s.handleAdapterStop))
 	adapterMux.Handle("POST /adapters/{adapterId}/restart", s.auth(s.handleAdapterRestart))
+	adapterMux.Handle("POST /adapters/{adapterId}/autostart", s.auth(s.handleAdapterAutostart))
 	adapterMux.Handle("GET /adapters/{adapterId}/logs", s.auth(s.handleAdapterLogs))
 	adapterMux.Handle("POST /adapters/{adapterId}/uninstall", s.auth(s.handleAdapterUninstall))
 
@@ -526,6 +528,9 @@ type pageData struct {
 	DataError           string
 	// DataPresets are the read-only shortcut queries rendered as buttons.
 	DataPresets []dataPreset
+	// LogSources/LogSource drive the unified log window's source picker.
+	LogSources []logSource
+	LogSource  string
 }
 
 func (s *Server) baseData(r *http.Request, session store.AdminSession, title string) pageData {

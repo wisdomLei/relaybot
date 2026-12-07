@@ -178,6 +178,20 @@ func (r *Runtime) RestartInstalled(ctx context.Context, pluginID string) error {
 	return r.StartInstalled(ctx, pluginID)
 }
 
+// SetAutostart records whether the runner should launch this plugin when the
+// host starts. Only an installed package has the flag.
+func (r *Runtime) SetAutostart(ctx context.Context, pluginID string, autostart bool) error {
+	if r.store == nil {
+		return fmt.Errorf("%w: plugin installation store is not configured", channel.ErrUnavailable)
+	}
+	if _, found, err := r.store.PluginInstallation(ctx, pluginID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("%w: plugin %q is not installed", channel.ErrNotFound, pluginID)
+	}
+	return r.store.SetPluginAutostart(ctx, pluginID, autostart)
+}
+
 func (r *Runtime) InstalledStatus(ctx context.Context, pluginID string) (pluginrunner.Status, error) {
 	if !r.RunnerConfigured() {
 		return pluginrunner.Status{}, fmt.Errorf("%w: plugin runner is not configured", channel.ErrUnavailable)

@@ -130,3 +130,13 @@ func (s *Store) DeletePluginInstallation(ctx context.Context, pluginID string) e
 	_, err := s.db.ExecContext(ctx, `DELETE FROM plugin_installations WHERE plugin_id=?`, pluginID)
 	return err
 }
+
+// SetPluginAutostart updates only the autostart flag of an installed plugin.
+// The panel's switch is the only writer; the package manifest seeds the value
+// at install time.
+func (s *Store) SetPluginAutostart(ctx context.Context, pluginID string, autostart bool) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE plugin_installations SET autostart=? WHERE plugin_id=?`,
+		boolInt(autostart), pluginID)
+	return err
+}

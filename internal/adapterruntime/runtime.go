@@ -258,6 +258,21 @@ func (r *Runtime) RestartInstalled(ctx context.Context, adapterID string) error 
 	return r.StartInstalled(ctx, adapterID)
 }
 
+// SetAutostart records whether the runner should launch this adapter when the
+// host starts. Only an installed package has the flag, so an unknown id is
+// rejected instead of silently writing nothing.
+func (r *Runtime) SetAutostart(ctx context.Context, adapterID string, autostart bool) error {
+	if r.store == nil {
+		return fmt.Errorf("%w: adapter installation store is not configured", channel.ErrUnavailable)
+	}
+	if _, found, err := r.store.AdapterInstallation(ctx, adapterID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("%w: adapter %q is not installed", channel.ErrNotFound, adapterID)
+	}
+	return r.store.SetAdapterAutostart(ctx, adapterID, autostart)
+}
+
 func (r *Runtime) InstalledStatus(ctx context.Context, adapterID string) (pluginrunner.Status, error) {
 	key, err := adapterRunnerKey(adapterID)
 	if err != nil {

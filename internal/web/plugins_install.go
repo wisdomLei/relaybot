@@ -26,6 +26,8 @@ type PluginInstallView struct {
 	Engine      string    `json:"engine,omitempty"`
 	Autostart   bool      `json:"autostart"`
 	CanStart    bool      `json:"canStart"`
+	Running     bool      `json:"running"`
+	PID         int       `json:"pid,omitempty"`
 	InstalledAt time.Time `json:"installedAt"`
 }
 
@@ -87,6 +89,7 @@ type PluginController interface {
 	Restart(ctx context.Context, pluginID string) error
 	Logs(ctx context.Context, pluginID string, tail int) (string, error)
 	Status(ctx context.Context, pluginID string) (PluginProcessView, error)
+	SetAutostart(ctx context.Context, pluginID string, autostart bool) error
 	ListInstalled(ctx context.Context) ([]PluginInstallView, error)
 	RunnerConfigured() bool
 }
@@ -315,15 +318,17 @@ func (s *Server) handlePluginLogs(w http.ResponseWriter, r *http.Request, sessio
 }
 
 // loadPluginInstalls merges installation records into the online plugin cards
-// and returns the records with no live session.
-func (s *Server) loadPluginInstalls(ctx context.Context, plugins []PluginView) []PluginInstallView {
+// and returns the records with no live process plus the ones whose runner
+// process is up but has not registered yet. The second set makes a just-started
+// plugin show up immediately.
+func (s *Server) loadPluginInstalls(ctx context.Context, plugins []PluginView) ([]PluginInstallView, []PluginView) {
 	if s.pluginController == nil {
-		return nil
+		return nil, nil
 	}
 	installs, err := s.pluginController.ListInstalled(ctx)
 	if err != nil {
 		s.logger.Warn("list installed plugins", "error", err)
-		return nil
+		return nil, nil
 	}
 	online := make(map[string]int, len(plugins))
 	for index := range plugins {
@@ -331,28 +336,66 @@ func (s *Server) loadPluginInstalls(ctx context.Context, plugins []PluginView) [
 	}
 	runner := s.pluginController.RunnerConfigured()
 	var offline []PluginInstallView
+	var starting []PluginView
 	for _, install := range installs {
-		index, live := online[install.ID]
-		if !live {
-			offline = append(offline, install)
+		install.CanStart = runner
+		if index, live := online[install.ID]; live {
+			view := &plugins[index]
+			view.Installed = true
+			view.Managed = true
+			view.Running = true
+			view.Registered = true
+			view.InstalledVersion = install.Version
+			view.CanStart = false
+			view.Autostart = install.Autostart
+			view.Runtime = install.Runtime
+			view.Engine = install.Engine
+			if view.Version != "" && view.Version != install.Version {
+				view.InstallConflict = "安装版本 " + install.Version + " 与在线版本 " + view.Version + " 不一致"
+			}
 			continue
 		}
-		view := &plugins[index]
-		view.Installed = true
-		view.Managed = true
-		view.InstalledVersion = install.Version
-		view.CanStart = false
-		view.Runtime = install.Runtime
-		view.Engine = install.Engine
-		if view.Version != "" && view.Version != install.Version {
-			view.InstallConflict = "安装版本 " + install.Version + " 与在线版本 " + view.Version + " 不一致"
+		status, statusErr := s.pluginController.Status(ctx, install.ID)
+		running := statusErr == nil && status.Running
+		install.Running = running
+		if running {
+			install.PID = status.PID
+			starting = append(starting, PluginView{
+				ID: install.ID, DisplayName: install.DisplayName, Version: install.Version,
+				Since: status.StartedAt, Running: true, Registered: false,
+				ProcessPID: status.PID,
+				Installed:  true, Managed: true, InstalledVersion: install.Version,
+				Autostart: install.Autostart, CanStart: false,
+				Runtime: install.Runtime, Engine: install.Engine,
+			})
+			continue
 		}
-		if install.Autostart {
-			view.Autostart = true
-		}
+		offline = append(offline, install)
 	}
-	for index := range offline {
-		offline[index].CanStart = runner
+	return offline, starting
+}
+
+// handlePluginAutostart records the switch on a plugin card.
+func (s *Server) handlePluginAutostart(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
+	pluginID := r.PathValue("pluginId")
+	if s.pluginController == nil {
+		s.redirect(w, r, "", "宿主未配置插件进程控制")
+		return
 	}
-	return offline
+	if pluginID == "" {
+		s.redirect(w, r, "", "缺少插件 ID")
+		return
+	}
+	autostart := parseSwitchValue(r.FormValue("autostart"))
+	if err := s.pluginController.SetAutostart(r.Context(), pluginID, autostart); err != nil {
+		s.logger.Warn("set plugin autostart", "plugin", pluginID, "error", err)
+		s.redirect(w, r, "", "保存开机自启失败："+s.publicError(err))
+		return
+	}
+	label := "已关闭开机自启"
+	if autostart {
+		label = "已开启开机自启"
+	}
+	_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.autostart", pluginID, formatSwitchValue(autostart))
+	s.redirect(w, r, label, "")
 }

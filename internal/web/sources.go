@@ -128,6 +128,12 @@ type AdapterProcessView struct {
 	Autostart        bool   `json:"autostart"`
 	CanStart         bool   `json:"canStart"`
 	InstallConflict  string `json:"installConflict,omitempty"`
+	// Running is true when the runner reports a live process or the adapter has
+	// registered; Registered is true only for an extension-protocol session.
+	// A process that is up but not yet registered is shown as starting.
+	Running    bool `json:"running"`
+	Registered bool `json:"registered"`
+	ProcessPID int  `json:"pid,omitempty"`
 }
 
 // ToolView is one plugin tool declared in its manifest.
@@ -173,6 +179,11 @@ type PluginView struct {
 	Autostart        bool   `json:"autostart"`
 	CanStart         bool   `json:"canStart"`
 	InstallConflict  string `json:"installConflict,omitempty"`
+	// Running/Registered distinguish a live runner process from a completed
+	// extension registration; see AdapterProcessView.
+	Running    bool `json:"running"`
+	Registered bool `json:"registered"`
+	ProcessPID int  `json:"pid,omitempty"`
 	// Runtime/Engine come from the installation record: "script"/"js" for a
 	// script plugin, empty for a process plugin or an external process.
 	Runtime      string            `json:"runtime,omitempty"`
@@ -265,6 +276,9 @@ func (s *Server) adapterViews() []AdapterProcessView {
 		if process.DisplayName == "" {
 			process.DisplayName = process.ID
 		}
+		// A view from the extension-protocol source is a registered session;
+		// only the runner-only "starting" views appended later are not.
+		process.Registered = true
 		for index := range process.Channels {
 			view := &process.Channels[index]
 			if view.Name == "" {
@@ -303,6 +317,9 @@ func (s *Server) pluginViews() []PluginView {
 	plugins := s.pluginSource()
 	for index := range plugins {
 		view := &plugins[index]
+		// Sessions reported by the extension protocol are registered; the
+		// runner-only "starting" views are appended later with Registered false.
+		view.Registered = true
 		if view.DisplayName == "" {
 			view.DisplayName = view.ID
 		}

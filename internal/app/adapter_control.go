@@ -61,6 +61,24 @@ func (a adapterControl) Logs(ctx context.Context, adapterID string, tail int) (s
 	return a.runtime.InstalledLogs(ctx, adapterID, tail)
 }
 
+// Status exposes the runner's process view, including a process that is up but
+// has not registered through the extension protocol yet. The panel uses it to
+// show a just-started adapter without waiting for registration.
+func (a adapterControl) Status(ctx context.Context, adapterID string) (web.AdapterProcessStatus, error) {
+	status, err := a.runtime.InstalledStatus(ctx, adapterID)
+	if err != nil {
+		return web.AdapterProcessStatus{}, err
+	}
+	return web.AdapterProcessStatus{
+		Running: status.Running, PID: status.PID,
+		StartedAt: status.StartedAt, ExitCode: status.ExitCode,
+	}, nil
+}
+
+func (a adapterControl) SetAutostart(ctx context.Context, adapterID string, autostart bool) error {
+	return a.runtime.SetAutostart(ctx, adapterID, autostart)
+}
+
 func (a adapterControl) Uninstall(ctx context.Context, adapterID, disposition string) error {
 	return a.runtime.UninstallAdapter(ctx, adapterID, disposition)
 }

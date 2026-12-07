@@ -53,6 +53,7 @@ func (f *fakePluginController) Logs(context.Context, string, int) (string, error
 func (f *fakePluginController) Status(context.Context, string) (PluginProcessView, error) {
 	return PluginProcessView{}, nil
 }
+func (f *fakePluginController) SetAutostart(context.Context, string, bool) error { return nil }
 func (f *fakePluginController) ListInstalled(context.Context) ([]PluginInstallView, error) {
 	return f.installed, nil
 }

@@ -27,8 +27,20 @@ type AdapterInstallView struct {
 	Version     string              `json:"version"`
 	Autostart   bool                `json:"autostart"`
 	CanStart    bool                `json:"canStart"`
+	Running     bool                `json:"running"`
+	PID         int                 `json:"pid,omitempty"`
 	Platform    AdapterPlatformView `json:"platform"`
 	InstalledAt time.Time           `json:"installedAt"`
+}
+
+// AdapterProcessStatus is the runner's process view for one installed adapter,
+// independent of whether the adapter has registered through the extension
+// protocol yet.
+type AdapterProcessStatus struct {
+	Running   bool      `json:"running"`
+	PID       int       `json:"pid,omitempty"`
+	StartedAt time.Time `json:"startedAt,omitempty"`
+	ExitCode  *int      `json:"exitCode,omitempty"`
 }
 
 // AdapterChannelPreview is one manifest channel shown before installation.
@@ -67,6 +79,8 @@ type AdapterController interface {
 	Stop(ctx context.Context, adapterID string) error
 	Restart(ctx context.Context, adapterID string) error
 	Logs(ctx context.Context, adapterID string, tail int) (string, error)
+	Status(ctx context.Context, adapterID string) (AdapterProcessStatus, error)
+	SetAutostart(ctx context.Context, adapterID string, autostart bool) error
 	Uninstall(ctx context.Context, adapterID, disposition string) error
 	ListInstalled(ctx context.Context) ([]AdapterInstallView, error)
 	RunnerConfigured() bool
@@ -227,15 +241,18 @@ func (s *Server) handleAdapterUninstall(w http.ResponseWriter, r *http.Request, 
 }
 
 // loadAdapterInstalls merges installation records into live adapter cards by
-// manifest id and returns the records with no live session.
-func (s *Server) loadAdapterInstalls(ctx context.Context, adapters []AdapterProcessView) []AdapterInstallView {
+// manifest id. It returns the installed packages with no process at all, and
+// the ones whose runner process is up but has not registered through the
+// extension protocol yet. The second set is why a just-started adapter appears
+// in the online list immediately instead of after a manual refresh.
+func (s *Server) loadAdapterInstalls(ctx context.Context, adapters []AdapterProcessView) ([]AdapterInstallView, []AdapterProcessView) {
 	if s.adapterController == nil {
-		return nil
+		return nil, nil
 	}
 	installs, err := s.adapterController.ListInstalled(ctx)
 	if err != nil {
 		s.logger.Warn("list installed adapters", "error", err)
-		return nil
+		return nil, nil
 	}
 	online := make(map[string]int, len(adapters))
 	for index := range adapters {
@@ -243,24 +260,87 @@ func (s *Server) loadAdapterInstalls(ctx context.Context, adapters []AdapterProc
 	}
 	runner := s.adapterController.RunnerConfigured()
 	var offline []AdapterInstallView
+	var starting []AdapterProcessView
 	for _, install := range installs {
-		index, live := online[install.ID]
-		if !live {
-			install.CanStart = runner
-			offline = append(offline, install)
+		install.CanStart = runner
+		if index, live := online[install.ID]; live {
+			view := &adapters[index]
+			view.Installed = true
+			view.Managed = true
+			view.Running = true
+			view.Registered = true
+			view.InstalledVersion = install.Version
+			view.CanStart = false
+			view.Autostart = install.Autostart
+			if view.Version != "" && view.Version != install.Version {
+				view.InstallConflict = "安装版本 " + install.Version + " 与在线版本 " + view.Version + " 不一致"
+			}
 			continue
 		}
-		view := &adapters[index]
-		view.Installed = true
-		view.Managed = true
-		view.InstalledVersion = install.Version
-		view.CanStart = false
-		if view.Version != "" && view.Version != install.Version {
-			view.InstallConflict = "安装版本 " + install.Version + " 与在线版本 " + view.Version + " 不一致"
+		// No extension session. Ask the runner directly: a process that is
+		// starting up (or failed to register) is still a live process and
+		// belongs in the online list, marked as not yet registered.
+		status, statusErr := s.adapterController.Status(ctx, install.ID)
+		running := statusErr == nil && status.Running
+		install.Running = running
+		if running {
+			install.PID = status.PID
+			starting = append(starting, AdapterProcessView{
+				ID: install.ID, DisplayName: install.DisplayName, Version: install.Version,
+				Since: status.StartedAt, Running: true, Registered: false,
+				ProcessPID: status.PID,
+				Installed:  true, Managed: true, InstalledVersion: install.Version,
+				Autostart: install.Autostart, CanStart: false,
+			})
+			continue
 		}
-		if install.Autostart {
-			view.Autostart = true
-		}
+		offline = append(offline, install)
 	}
-	return offline
+	return offline, starting
+}
+
+// adapterAutostart records the switch on an adapter card. Only an installed
+// package carries the flag; the runtime rejects an unknown id.
+func (s *Server) handleAdapterAutostart(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
+	adapterID := r.PathValue("adapterId")
+	if s.adapterController == nil {
+		s.redirect(w, r, "", "宿主未配置适配器进程控制")
+		return
+	}
+	if adapterID == "" {
+		s.redirect(w, r, "", "缺少适配器 ID")
+		return
+	}
+	autostart := parseSwitchValue(r.FormValue("autostart"))
+	if err := s.adapterController.SetAutostart(r.Context(), adapterID, autostart); err != nil {
+		s.logger.Warn("set adapter autostart", "adapter", adapterID, "error", err)
+		s.redirect(w, r, "", "保存开机自启失败："+s.publicError(err))
+		return
+	}
+	label := "已关闭开机自启"
+	if autostart {
+		label = "已开启开机自启"
+	}
+	_ = s.store.AddAudit(r.Context(), session.Actor, "adapter.autostart", adapterID, formatSwitchValue(autostart))
+	s.redirect(w, r, label, "")
+}
+
+// parseSwitchValue reads the hidden field of a switch form. The value is the
+// state to store, so an unknown or missing value means "off" only when the form
+// explicitly asked for it; anything unparseable is treated as off, matching the
+// unchecked switch the browser submitted.
+func parseSwitchValue(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func formatSwitchValue(value bool) string {
+	if value {
+		return "1"
+	}
+	return "0"
 }
