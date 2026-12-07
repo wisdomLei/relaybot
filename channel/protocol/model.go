@@ -56,17 +56,19 @@ type Segment struct {
 
 // MediaSource values are "url" and "blob".
 type Media struct {
-	Source    string `json:"source,omitempty"`
-	URL       string `json:"url,omitempty"`
-	BlobID    string `json:"blobId,omitempty"`
-	Name      string `json:"name,omitempty"`
-	MIME      string `json:"mime,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	Duration  int    `json:"duration,omitempty"`
-	Format    string `json:"format,omitempty"`
-	Width     int    `json:"width,omitempty"`
-	Height    int    `json:"height,omitempty"`
-	Thumbnail *Media `json:"thumbnail,omitempty"`
+	Source     string `json:"source,omitempty"`
+	URL        string `json:"url,omitempty"`
+	BlobID     string `json:"blobId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	MIME       string `json:"mime,omitempty"`
+	Size       int64  `json:"size,omitempty"`
+	Duration   int    `json:"duration,omitempty"`
+	DurationMs int    `json:"durationMs,omitempty"`
+	Encoding   string `json:"encoding,omitempty"`
+	Format     string `json:"format,omitempty"`
+	Width      int    `json:"width,omitempty"`
+	Height     int    `json:"height,omitempty"`
+	Thumbnail  *Media `json:"thumbnail,omitempty"`
 	// Data carries inline bytes for quoted-message media under the host
 	// threshold. Outbound and ordinary message media leave it empty.
 	Data []byte `json:"data,omitempty"`
@@ -580,13 +582,14 @@ func CapabilitiesFromChannel(capabilities channel.Capabilities) Capabilities {
 			PassThrough: capToWire(capabilities.Send.PassThrough),
 		},
 		Receive: ReceiveCapabilities{
-			Text:    capToWire(capabilities.Receive.Text),
-			Image:   capToWire(capabilities.Receive.Image),
-			File:    capToWire(capabilities.Receive.File),
-			Voice:   capToWire(capabilities.Receive.Voice),
-			Video:   capToWire(capabilities.Receive.Video),
-			Quote:   capToWire(capabilities.Receive.Quote),
-			Mention: capToWire(capabilities.Receive.Mention),
+			Text:          capToWire(capabilities.Receive.Text),
+			Image:         capToWire(capabilities.Receive.Image),
+			File:          capToWire(capabilities.Receive.File),
+			Voice:         capToWire(capabilities.Receive.Voice),
+			Video:         capToWire(capabilities.Receive.Video),
+			Quote:         capToWire(capabilities.Receive.Quote),
+			Mention:       capToWire(capabilities.Receive.Mention),
+			VoiceDelivery: capabilities.Receive.VoiceDelivery,
 		},
 		Session: SessionCapabilities{RecallOwn: capToWire(capabilities.Session.RecallOwn)},
 		Manage: ManageCapabilities{
@@ -620,13 +623,14 @@ func (c Capabilities) ToChannel() channel.Capabilities {
 			PassThrough: capFromWire(c.Send.PassThrough),
 		},
 		Receive: channel.ReceiveCapabilities{
-			Text:    capFromWire(c.Receive.Text),
-			Image:   capFromWire(c.Receive.Image),
-			File:    capFromWire(c.Receive.File),
-			Voice:   capFromWire(c.Receive.Voice),
-			Video:   capFromWire(c.Receive.Video),
-			Quote:   capFromWire(c.Receive.Quote),
-			Mention: capFromWire(c.Receive.Mention),
+			Text:          capFromWire(c.Receive.Text),
+			Image:         capFromWire(c.Receive.Image),
+			File:          capFromWire(c.Receive.File),
+			Voice:         capFromWire(c.Receive.Voice),
+			Video:         capFromWire(c.Receive.Video),
+			Quote:         capFromWire(c.Receive.Quote),
+			Mention:       capFromWire(c.Receive.Mention),
+			VoiceDelivery: c.Receive.VoiceDelivery,
 		},
 		Session: channel.SessionCapabilities{RecallOwn: capFromWire(c.Session.RecallOwn)},
 		Manage: channel.ManageCapabilities{
@@ -768,17 +772,19 @@ func segmentFromWire(wire Segment) (channel.Segment, error) {
 
 func mediaToWire(media channel.Media) *Media {
 	wire := &Media{
-		Source:   string(media.Source),
-		URL:      media.URL,
-		BlobID:   media.BlobID,
-		Name:     media.Name,
-		MIME:     media.MIME,
-		Size:     media.Size,
-		Duration: media.Duration,
-		Format:   media.Format,
-		Width:    media.Width,
-		Height:   media.Height,
-		Data:     media.Data,
+		Source:     string(media.Source),
+		URL:        media.URL,
+		BlobID:     media.BlobID,
+		Name:       media.Name,
+		MIME:       media.MIME,
+		Size:       media.Size,
+		Duration:   media.Duration,
+		DurationMs: media.DurationMs,
+		Encoding:   media.Encoding,
+		Format:     media.Format,
+		Width:      media.Width,
+		Height:     media.Height,
+		Data:       media.Data,
 	}
 	if media.Thumbnail != nil {
 		wire.Thumbnail = mediaToWire(*media.Thumbnail)
@@ -788,17 +794,19 @@ func mediaToWire(media channel.Media) *Media {
 
 func mediaFromWire(wire Media) (channel.Media, error) {
 	media := channel.Media{
-		Source:   channel.MediaSource(wire.Source),
-		URL:      wire.URL,
-		BlobID:   wire.BlobID,
-		Name:     wire.Name,
-		MIME:     wire.MIME,
-		Size:     wire.Size,
-		Duration: wire.Duration,
-		Format:   wire.Format,
-		Width:    wire.Width,
-		Height:   wire.Height,
-		Data:     wire.Data,
+		Source:     channel.MediaSource(wire.Source),
+		URL:        wire.URL,
+		BlobID:     wire.BlobID,
+		Name:       wire.Name,
+		MIME:       wire.MIME,
+		Size:       wire.Size,
+		Duration:   wire.Duration,
+		DurationMs: wire.DurationMs,
+		Encoding:   wire.Encoding,
+		Format:     wire.Format,
+		Width:      wire.Width,
+		Height:     wire.Height,
+		Data:       wire.Data,
 	}
 	if wire.Thumbnail != nil {
 		thumbnail, err := mediaFromWire(*wire.Thumbnail)

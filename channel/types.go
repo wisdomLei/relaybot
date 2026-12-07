@@ -108,13 +108,22 @@ const (
 // a public URL: some platforms accept a URL, others need the raw bytes, and the
 // host proxies the latter through short-lived blobs.
 type Media struct {
-	Source    MediaSource
-	URL       string
-	BlobID    string
-	Name      string
-	MIME      string
-	Size      int64
-	Duration  int
+	Source MediaSource
+	URL    string
+	BlobID string
+	Name   string
+	MIME   string
+	Size   int64
+	// Duration is the media length in seconds. Voice segments use DurationMs
+	// instead; video outbound conversion (SendVideo) still reads this field.
+	Duration int
+	// DurationMs is the voice-only length in milliseconds. It is zero for
+	// non-voice media and for rows written before the field existed.
+	DurationMs int
+	// Encoding is the platform-independent codec of a blob-backed media file:
+	// silk, amr, spx, mp3, wav or other. Format stays the adapter's original
+	// numeric/platform code.
+	Encoding  string
 	Format    string
 	Width     int
 	Height    int
@@ -364,6 +373,10 @@ type ReceiveCapabilities struct {
 	Video   Capability
 	Quote   Capability
 	Mention Capability
+	// VoiceDelivery says how the adapter delivers an inbound voice message:
+	// "text" (platform-side transcription) or "file" (original audio in a
+	// blob). Empty means "file" so older manifests keep working.
+	VoiceDelivery string
 }
 
 type SessionCapabilities struct {

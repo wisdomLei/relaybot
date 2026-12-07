@@ -228,6 +228,8 @@ type ReceiveCapabilities struct {
 	Video   Capability `json:"video"`
 	Quote   Capability `json:"quote"`
 	Mention Capability `json:"mention"`
+	// VoiceDelivery is "text" or "file". Empty is treated as "file".
+	VoiceDelivery string `json:"voiceDelivery,omitempty"`
 }
 
 type SessionCapabilities struct {
