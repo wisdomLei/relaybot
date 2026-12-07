@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,7 +59,7 @@ func (r *Runtime) Call(ctx context.Context, session extserver.PluginSession, cap
 	case "history.get":
 		return r.historyGet(ctx, pluginID, dataScope, payload)
 	case "media.read":
-		return r.mediaRead(ctx, pluginID, dataScope, payload)
+		return r.mediaRead(ctx, session, dataScope, payload)
 	case "media.put":
 		return r.mediaPut(ctx, payload)
 	case "message.send":
@@ -292,18 +294,43 @@ func (r *Runtime) historyGet(ctx context.Context, pluginID, dataScope string, pa
 }
 
 type blobInfo struct {
-	BlobID    string    `json:"blobId"`
-	Name      string    `json:"name,omitempty"`
-	MIME      string    `json:"mime,omitempty"`
-	Size      int64     `json:"size,omitempty"`
-	ExpiresAt time.Time `json:"expiresAt,omitempty"`
+	BlobID string `json:"blobId"`
+	Name   string `json:"name,omitempty"`
+	MIME   string `json:"mime,omitempty"`
+	// Encoding is the platform-independent codec (silk/amr/spx/mp3/wav/other)
+	// copied from the segment. Plugins should pick a decoder from this instead
+	// of trusting the MIME of a download response.
+	Encoding string `json:"encoding,omitempty"`
+	Size     int64  `json:"size,omitempty"`
+	// DownloadURL is a host-relative signed URL valid for a few minutes. It is
+	// only issued for message-scoped reads the plugin was authorized for.
+	DownloadURL string    `json:"downloadUrl,omitempty"`
+	ExpiresAt   time.Time `json:"expiresAt,omitempty"`
 }
 
 func blobInfoFrom(blob channel.Blob) blobInfo {
 	return blobInfo{BlobID: blob.ID, Name: blob.Name, MIME: blob.MIME, Size: blob.Size, ExpiresAt: blob.ExpiresAt}
 }
 
-func (r *Runtime) mediaRead(ctx context.Context, pluginID, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
+// signedDownloadURL builds the host-relative URL a plugin uses to fetch one
+// blob. The query carries the authorized conversation and an HMAC over the
+// blob, plugin, conversation and expiry; the extension server verifies all
+// four before reading bytes.
+func (r *Runtime) signedDownloadURL(session extserver.PluginSession, blobID, conversationID string) string {
+	if r.blobSigner == nil {
+		return ""
+	}
+	expiry, signature := r.blobSigner.Sign(blobID, session.ExtensionID(), conversationID)
+	query := url.Values{}
+	query.Set("conversation", conversationID)
+	query.Set("exp", strconv.FormatInt(expiry, 10))
+	query.Set("sig", signature)
+	return "/v1/sessions/" + url.PathEscape(session.SessionID()) +
+		"/blobs/" + url.PathEscape(blobID) + "?" + query.Encode()
+}
+
+func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
+	pluginID := session.ExtensionID()
 	var request struct {
 		ChannelID string `json:"channelId"`
 		MessageID int64  `json:"messageId"`
@@ -320,6 +347,10 @@ func (r *Runtime) mediaRead(ctx context.Context, pluginID, dataScope string, pay
 		if err != nil {
 			return nil, err
 		}
+		// A bare blob ID has no conversation to authorize, so this branch can
+		// never yield a download reference. Callers that need bytes ask by
+		// (channelId, messageId), where the host can check the access list and
+		// sign a short-lived URL.
 		return json.Marshal(map[string]any{"blobs": []blobInfo{blobInfoFrom(blob)}})
 	}
 	if request.MessageID <= 0 || request.ChannelID == "" {
@@ -359,7 +390,10 @@ func (r *Runtime) mediaRead(ctx context.Context, pluginID, dataScope string, pay
 		if err != nil {
 			continue
 		}
-		result = append(result, blobInfoFrom(blob))
+		info := blobInfoFrom(blob)
+		info.Encoding = string(segment.Media.Encoding)
+		info.DownloadURL = r.signedDownloadURL(session, blob.ID, message.ConversationID)
+		result = append(result, info)
 	}
 	return json.Marshal(map[string]any{"blobs": result})
 }

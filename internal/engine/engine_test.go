@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"relaybot/channel"
+	"relaybot/internal/blobstore"
 	"relaybot/internal/channelstatus"
 	"relaybot/internal/config"
 	"relaybot/internal/domain"
@@ -175,5 +177,71 @@ func TestIngestPromotesStagedBlobBeforeSaving(t *testing.T) {
 	}
 	if !strings.Contains(messages[0].SegmentsJSON, "blob_permanent") {
 		t.Fatalf("segments = %s", messages[0].SegmentsJSON)
+	}
+}
+
+// TestIngestPromotesVoiceBlobToPermanent covers the voice archive contract: a
+// staged voice blob is promoted before the row is saved, the stored segment
+// keeps durationMs/encoding, and the blob no longer expires.
+func TestIngestPromotesVoiceBlobToPermanent(t *testing.T) {
+	env := newTestEnv(t)
+	blobs, err := blobstore.New(filepath.Join(t.TempDir(), "media"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.engine.SetBlobStore(blobs)
+	ctx := context.Background()
+	staged, err := blobs.Put(ctx, []byte("silk-voice"), channel.BlobMeta{
+		MIME: "application/octet-stream",
+		TTL:  time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged.ExpiresAt.IsZero() {
+		t.Fatal("staged blob is already permanent")
+	}
+	incoming := Inbound{
+		ChannelID: "wechat:default", ExternalID: "m-voice",
+		Kind: channel.MessageKindChat, MessageType: "voice",
+		ChatType: "group", RoomID: "room@chatroom", SenderID: "wxid_a",
+		Body: "[语音]", Timestamp: time.Now(),
+		Segments: []channel.Segment{{
+			Type: channel.SegmentVoice,
+			Media: &channel.Media{
+				Source:     channel.MediaSourceBlob,
+				BlobID:     staged.ID,
+				Encoding:   channel.EncodingSilk,
+				DurationMs: 1200,
+			},
+		}},
+	}
+	if _, _, err := env.engine.ingest(ctx, incoming); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := env.store.SearchMessages(ctx, domain.MessageFilter{Limit: 10})
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %#v, %v", messages, err)
+	}
+	var segments []channel.Segment
+	if err := json.Unmarshal([]byte(messages[0].SegmentsJSON), &segments); err != nil {
+		t.Fatalf("segments json %q: %v", messages[0].SegmentsJSON, err)
+	}
+	if len(segments) != 1 || segments[0].Type != channel.SegmentVoice || segments[0].Media == nil {
+		t.Fatalf("segments = %+v", segments)
+	}
+	media := segments[0].Media
+	if media.BlobID != staged.ID || media.Encoding != channel.EncodingSilk || media.DurationMs != 1200 {
+		t.Fatalf("stored media = %+v", media)
+	}
+	if media.MIME != "audio/silk" {
+		t.Fatalf("MIME = %q, want encoding-derived audio/silk", media.MIME)
+	}
+	permanent, err := blobs.Stat(media.BlobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !permanent.ExpiresAt.IsZero() {
+		t.Fatalf("voice blob still expires at %v", permanent.ExpiresAt)
 	}
 }

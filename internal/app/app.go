@@ -20,6 +20,7 @@ import (
 	"relaybot/channel"
 	"relaybot/channel/protocol"
 	"relaybot/internal/adapterruntime"
+	"relaybot/internal/blobsign"
 	"relaybot/internal/blobstore"
 	"relaybot/internal/channelhub"
 	"relaybot/internal/channelstatus"
@@ -58,8 +59,22 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	defer func() { _ = st.Close() }()
 
 	// Media lives beside the database. Adapters stage inbound bytes here; the
-	// engine promotes staging entries before persisting a message.
-	blobs, err := blobstore.New(filepath.Join(cfg.DataDir, "media"), 64<<20, 4<<30)
+	// engine promotes staging entries before persisting a message. Zero limits
+	// mean the media directory is not quota-bound: original audio is kept long
+	// term and there is no eviction path.
+	blobs, err := blobstore.New(filepath.Join(cfg.DataDir, "media"), 0, 0)
+	if err != nil {
+		return err
+	}
+
+	// One process-lifetime HMAC key signs plugin download URLs. The plugin
+	// runtime signs and the extension server verifies with the same value;
+	// restarting the host invalidates outstanding short-lived URLs.
+	blobKey, err := blobsign.GenerateKey()
+	if err != nil {
+		return err
+	}
+	blobSigner, err := blobsign.NewSigner(blobKey, blobsign.DefaultTTL)
 	if err != nil {
 		return err
 	}
@@ -98,7 +113,7 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	messageEngine.SetChannelStatus(channelStatus)
 	triggerTable := dispatch.NewTable()
 	messageEngine.SetTriggerTable(triggerTable)
-	plugins := pluginruntime.New(st, triggerTable, hub, channelStatus, blobs, cfg.DataDir, logger)
+	plugins := pluginruntime.New(st, triggerTable, hub, channelStatus, blobs, blobSigner, cfg.DataDir, logger)
 	messageEngine.SetPluginDispatcher(plugins.Deliver)
 	messageEngine.SetRecallDispatcher(plugins.DeliverRecall)
 	messageEngine.SetBotCommandHandler(plugins.HandleBotCommand)
@@ -124,9 +139,10 @@ func RunHost(parent context.Context, cfg config.Config) error {
 		BootstrapToken:  token,
 		Logger:          logger,
 		RemoteAllowlist: cfg.ExtRemoteAllowlist,
-		MaxBlobBytes:    64 << 20,
-		MaxBlobTotal:    4 << 30,
+		MaxBlobBytes:    0,
+		MaxBlobTotal:    0,
 		Blobs:           blobs,
+		BlobSigner:      blobSigner,
 		Events:          extensionEventSink{engine: messageEngine},
 		OnChannel: func(sender channelhub.Sender, account channel.Account) {
 			if err := hub.Register(sender); err != nil {

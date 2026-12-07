@@ -606,7 +606,11 @@ func (e *Engine) promoteSegments(ctx context.Context, segments []channel.Segment
 		if err == nil {
 			owned.BlobID = blob.ID
 			owned.Size = blob.Size
-			if owned.MIME == "" {
+			// A known encoding is authoritative: MIME follows the codec, not
+			// the Content-Type the adapter used for staging.
+			if mime := channel.MediaMIMEForEncoding(owned.Encoding); mime != "" {
+				owned.MIME = mime
+			} else if owned.MIME == "" {
 				owned.MIME = blob.MIME
 			}
 		} else {

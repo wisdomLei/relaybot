@@ -19,12 +19,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"relaybot/channel"
 	"relaybot/channel/protocol"
+	"relaybot/internal/blobsign"
 	"relaybot/internal/channelhub"
 )
 
@@ -33,8 +35,6 @@ const (
 	defaultMaxEventBytes    = 256 << 10
 	defaultMaxEventBatch    = 64
 	defaultMaxOutstanding   = 32
-	defaultMaxBlobBytes     = 64 << 20
-	defaultMaxBlobTotal     = 256 << 20
 	registerBodyLimit       = 1 << 20
 	resultBodyLimit         = 4 << 20
 	heartbeatMissMultiplier = 3
@@ -55,8 +55,15 @@ type Config struct {
 	MaxBlobBytes int64
 	MaxBlobTotal int64
 	// Blobs is the host media store. When nil a bounded in-memory store is used
-	// for the lifetime of the process.
+	// for the lifetime of the process. MaxBlobBytes and MaxBlobTotal bound one
+	// upload and the total staging size; zero means no limit.
 	Blobs BlobStore
+
+	// BlobSigner verifies signed download URLs on plugin sessions. Adapter
+	// sessions keep using their bearer token, so this is only consulted when a
+	// plugin session asks for a blob. A nil signer refuses every plugin
+	// download (fail closed).
+	BlobSigner *blobsign.Signer
 
 	// RemoteAllowlist admits non-loopback registrations. Empty means only
 	// loopback clients may register; session traffic is always token-bound.
@@ -130,12 +137,6 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxOutstandingCommands <= 0 {
 		cfg.MaxOutstandingCommands = defaultMaxOutstanding
-	}
-	if cfg.MaxBlobBytes <= 0 {
-		cfg.MaxBlobBytes = defaultMaxBlobBytes
-	}
-	if cfg.MaxBlobTotal <= 0 {
-		cfg.MaxBlobTotal = defaultMaxBlobTotal
 	}
 	if _, err := parseAllowlist(cfg.RemoteAllowlist); err != nil {
 		return nil, err
@@ -523,10 +524,25 @@ func (s *Server) handleUploadBlob(writer http.ResponseWriter, request *http.Requ
 }
 
 func (s *Server) handleDownloadBlob(writer http.ResponseWriter, request *http.Request) {
-	if _, ok := s.sessionFromRequest(writer, request); !ok {
+	session, ok := s.sessionFromRequest(writer, request)
+	if !ok {
 		return
 	}
-	blob, data, err := s.blobs.Read(request.Context(), request.PathValue("blobId"))
+	blobID := request.PathValue("blobId")
+	switch session.Kind() {
+	case protocol.KindAdapter:
+		// Adapters keep the existing bearer-token download: outbound media is
+		// staged by the host and fetched by the adapter with its session token.
+	case protocol.KindPlugin:
+		if !s.signedDownloadValid(session, blobID, request) {
+			writeError(writer, http.StatusForbidden, "blob download requires a valid signature")
+			return
+		}
+	default:
+		writeError(writer, http.StatusForbidden, "session kind may not download blobs")
+		return
+	}
+	blob, data, err := s.blobs.Read(request.Context(), blobID)
 	if err != nil {
 		writeError(writer, http.StatusNotFound, err.Error())
 		return
@@ -536,6 +552,27 @@ func (s *Server) handleDownloadBlob(writer http.ResponseWriter, request *http.Re
 	}
 	writer.Header().Set("Content-Length", fmt.Sprint(len(data)))
 	_, _ = writer.Write(data)
+}
+
+// signedDownloadValid checks the exp/sig/conversation query a plugin received
+// from media.read. The signature is bound to the blob, the plugin's extension
+// ID and the authorized conversation, so a plugin cannot reuse another
+// plugin's URL or point it at a different blob.
+func (s *Server) signedDownloadValid(session *Session, blobID string, request *http.Request) bool {
+	if s.cfg.BlobSigner == nil {
+		return false
+	}
+	query := request.URL.Query()
+	signature := query.Get("sig")
+	expiryText := query.Get("exp")
+	if signature == "" || expiryText == "" {
+		return false
+	}
+	expiry, err := strconv.ParseInt(expiryText, 10, 64)
+	if err != nil {
+		return false
+	}
+	return s.cfg.BlobSigner.Verify(blobID, session.ExtensionID(), query.Get("conversation"), expiry, signature)
 }
 
 // sessionFromRequest authenticates the bearer token and confirms the session id
@@ -637,13 +674,19 @@ func writeError(writer http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(writer).Encode(map[string]string{"error": message})
 }
 
+// readLimited reads a body up to limit bytes. A non-positive limit means the
+// body is read in full; callers use zero for the no-quota media store.
 func readLimited(body io.ReadCloser, limit int64) ([]byte, error) {
 	defer body.Close()
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	var reader io.Reader = body
+	if limit > 0 {
+		reader = io.LimitReader(body, limit+1)
+	}
+	data, err := io.ReadAll(reader)
 	if err != nil {
 		return nil, fmt.Errorf("read request body: %w", err)
 	}
-	if int64(len(data)) > limit {
+	if limit > 0 && int64(len(data)) > limit {
 		return nil, fmt.Errorf("request body exceeds %d bytes", limit)
 	}
 	return data, nil

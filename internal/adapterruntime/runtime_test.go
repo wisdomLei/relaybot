@@ -75,6 +75,8 @@ type fakeSession struct {
 
 func (s *fakeSession) ExtensionID() string { return s.id }
 
+func (s *fakeSession) SessionID() string { return "session-" + s.id }
+
 func (s *fakeSession) Kind() protocol.Kind { return protocol.KindAdapter }
 
 func (s *fakeSession) PluginManifest() protocol.Manifest {

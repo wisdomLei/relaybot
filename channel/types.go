@@ -104,6 +104,40 @@ const (
 	MediaSourceBlob MediaSource = "blob"
 )
 
+// Media.Encoding values. Unlike Format, which stays the adapter's original
+// platform code, Encoding is the platform-independent codec of a blob-backed
+// file. Voice is the field's current user.
+const (
+	EncodingSilk  = "silk"
+	EncodingAMR   = "amr"
+	EncodingSPX   = "spx"
+	EncodingMP3   = "mp3"
+	EncodingWAV   = "wav"
+	EncodingOther = "other"
+)
+
+// MediaMIMEForEncoding maps an encoding to the MIME type the host uses for it.
+// The host derives MIME from this mapping instead of trusting an upload or
+// download Content-Type; unknown encodings return an empty string.
+func MediaMIMEForEncoding(encoding string) string {
+	switch strings.ToLower(strings.TrimSpace(encoding)) {
+	case EncodingSilk:
+		return "audio/silk"
+	case EncodingAMR:
+		return "audio/amr"
+	case EncodingSPX:
+		return "audio/speex"
+	case EncodingMP3:
+		return "audio/mpeg"
+	case EncodingWAV:
+		return "audio/wav"
+	case EncodingOther:
+		return "application/octet-stream"
+	default:
+		return ""
+	}
+}
+
 // Media describes one binary attachment. State is explicit instead of assuming
 // a public URL: some platforms accept a URL, others need the raw bytes, and the
 // host proxies the latter through short-lived blobs.

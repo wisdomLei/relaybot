@@ -100,3 +100,21 @@ func TestStoreSurvivesRestart(t *testing.T) {
 		t.Fatalf("reloaded = %#v, %v", stored, err)
 	}
 }
+
+func TestStoreZeroLimitsAreUnlimited(t *testing.T) {
+	store, err := New(filepath.Join(t.TempDir(), "media"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.maxBlob != 0 || store.maxTotal != 0 {
+		t.Fatalf("limits = %d/%d, want 0/0", store.maxBlob, store.maxTotal)
+	}
+	data := make([]byte, 1<<20)
+	blob, err := store.Put(context.Background(), data, channel.BlobMeta{})
+	if err != nil {
+		t.Fatalf("unlimited put: %v", err)
+	}
+	if blob.Size != int64(len(data)) {
+		t.Fatalf("size = %d", blob.Size)
+	}
+}

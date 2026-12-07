@@ -68,6 +68,7 @@ type fakePlugin struct {
 }
 
 func (p *fakePlugin) ExtensionID() string               { return p.id }
+func (p *fakePlugin) SessionID() string                 { return "session-" + p.id }
 func (p *fakePlugin) Kind() protocol.Kind               { return protocol.KindPlugin }
 func (p *fakePlugin) PluginManifest() protocol.Manifest { return p.manifest }
 
@@ -114,7 +115,7 @@ func newTestRuntime(t *testing.T) (*Runtime, *fakeSender, *channelstatus.Registr
 	}
 	status := channelstatus.New()
 	table := dispatch.NewTable()
-	runtime := New(st, table, hub, status, nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	runtime := New(st, table, hub, status, nil, nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return runtime, sender, status
 }
 

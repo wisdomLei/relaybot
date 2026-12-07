@@ -42,6 +42,9 @@ type Session struct {
 // Methods are safe to call after the session closes; they return ErrUnavailable.
 type PluginSession interface {
 	ExtensionID() string
+	// SessionID is the host-side session identity. media.read uses it to build
+	// a signed download URL for the plugin's own session endpoint.
+	SessionID() string
 	Kind() protocol.Kind
 	PluginManifest() protocol.Manifest
 	Invoke(ctx context.Context, invocation protocol.Invocation) (protocol.InvocationResult, error)
@@ -55,6 +58,8 @@ type PluginSession interface {
 }
 
 func (s *Session) ExtensionID() string { return s.adapterID }
+
+func (s *Session) SessionID() string { return s.id }
 
 func (s *Session) Kind() protocol.Kind { return s.manifest.Kind }
 

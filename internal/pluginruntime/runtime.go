@@ -21,6 +21,7 @@ import (
 
 	"relaybot/channel"
 	"relaybot/channel/protocol"
+	"relaybot/internal/blobsign"
 	"relaybot/internal/channelhub"
 	"relaybot/internal/channelstatus"
 	"relaybot/internal/dispatch"
@@ -50,7 +51,10 @@ type Runtime struct {
 	hub    *channelhub.Hub
 	status *channelstatus.Registry
 	blobs  MediaStore
-	data   string
+	// blobSigner signs the short-lived download URLs media.read returns. A nil
+	// signer makes media.read omit downloadUrl, so plugin downloads stay shut.
+	blobSigner *blobsign.Signer
+	data       string
 
 	mu       sync.RWMutex
 	sessions map[string]extserver.PluginSession
@@ -74,8 +78,8 @@ type Runtime struct {
 }
 
 func New(st *store.Store, table *dispatch.Table, hub *channelhub.Hub,
-	status *channelstatus.Registry, blobs MediaStore, dataDir string,
-	logger *slog.Logger) *Runtime {
+	status *channelstatus.Registry, blobs MediaStore, blobSigner *blobsign.Signer,
+	dataDir string, logger *slog.Logger) *Runtime {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -86,6 +90,7 @@ func New(st *store.Store, table *dispatch.Table, hub *channelhub.Hub,
 		hub:          hub,
 		status:       status,
 		blobs:        blobs,
+		blobSigner:   blobSigner,
 		data:         filepath.Join(dataDir, "plugins"),
 		sessions:     make(map[string]extserver.PluginSession),
 		tools:        make(map[string]map[string]protocol.ToolDescriptor),

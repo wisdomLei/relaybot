@@ -51,7 +51,7 @@ func (m *MemoryBlobStore) Put(ctx context.Context, data []byte, meta channel.Blo
 	if err := ctx.Err(); err != nil {
 		return channel.Blob{}, err
 	}
-	if int64(len(data)) > m.maxBlob {
+	if m.maxBlob > 0 && int64(len(data)) > m.maxBlob {
 		return channel.Blob{}, fmt.Errorf("blob exceeds %d bytes", m.maxBlob)
 	}
 	mime := meta.MIME
@@ -61,7 +61,7 @@ func (m *MemoryBlobStore) Put(ctx context.Context, data []byte, meta channel.Blo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.pruneLocked()
-	if m.total+int64(len(data)) > m.maxTotal {
+	if m.maxTotal > 0 && m.total+int64(len(data)) > m.maxTotal {
 		return channel.Blob{}, fmt.Errorf("blob storage is full")
 	}
 	blob := channel.Blob{
