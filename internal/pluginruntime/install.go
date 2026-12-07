@@ -128,9 +128,10 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 		}
 	}
 	// These keys are host-owned: a package cannot point its process at another
-	// host or reuse a stale credential.
+	// host, reuse a stale credential, or choose its own storage location.
 	env["RELAYBOT_HOST_URL"] = r.hostURL
 	env["RELAYBOT_PLUGIN_ID"] = pluginID
+	env["RELAYBOT_PLUGIN_DATA_DIR"] = pluginrunner.PluginDataDir(r.data, pluginID)
 	if token != "" {
 		env["RELAYBOT_BOOTSTRAP_TOKEN"] = token
 	}

@@ -421,12 +421,20 @@ func (s *Supervisor) newScriptPlugin(request StartRequest, logFile *os.File, log
 	})
 }
 
+// PluginDataDir is the per-plugin storage directory under dataRoot. dataRoot
+// is the host's plugin data directory (<data>/plugins), so the result is
+// <data>/plugins/<id>. The host injects the same path into process plugins via
+// RELAYBOT_PLUGIN_DATA_DIR, and uninstall uses the same layout.
+func PluginDataDir(dataRoot, pluginID string) string {
+	return filepath.Join(dataRoot, pluginID)
+}
+
 // scriptDataDir is the per-plugin storage directory, matching the host's
 // plugin data layout (<data>/plugins/<id>) used by uninstall.
 func (s *Supervisor) scriptDataDir(pluginID string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return filepath.Join(s.dataRoot, pluginID)
+	return PluginDataDir(s.dataRoot, pluginID)
 }
 
 func (s *Supervisor) runScript(pluginID string, inst *managed, ctx context.Context) {
