@@ -378,22 +378,38 @@ func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession
 	}
 	seen := make(map[string]bool)
 	result := make([]blobInfo, 0, len(segments))
-	for _, segment := range segments {
+	appendBlob := func(segment channel.Segment) {
 		if segment.Media == nil || segment.Media.Source != channel.MediaSourceBlob || segment.Media.BlobID == "" {
-			continue
+			return
 		}
 		if seen[segment.Media.BlobID] {
-			continue
+			return
 		}
 		seen[segment.Media.BlobID] = true
 		blob, err := r.blobs.Stat(segment.Media.BlobID)
 		if err != nil {
-			continue
+			return
 		}
 		info := blobInfoFrom(blob)
 		info.Encoding = string(segment.Media.Encoding)
+		// Sign with the conversation this read was authorized against, never the
+		// quote's external Ref.ChannelID.
 		info.DownloadURL = r.signedDownloadURL(session, blob.ID, message.ConversationID)
 		result = append(result, info)
+	}
+	for _, segment := range segments {
+		appendBlob(segment)
+	}
+	// A quoted message's media lives in QuoteJSON, not SegmentsJSON. Sign those
+	// blobs too under the same message/conversation authorization, deduplicating
+	// against the message's own segments.
+	if message.QuoteJSON != "" {
+		var quote channel.Quote
+		if err := json.Unmarshal([]byte(message.QuoteJSON), &quote); err == nil {
+			for _, segment := range quote.Segments {
+				appendBlob(segment)
+			}
+		}
 	}
 	return json.Marshal(map[string]any{"blobs": result})
 }

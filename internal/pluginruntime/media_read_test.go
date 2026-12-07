@@ -218,3 +218,191 @@ func TestMediaReadIssuesSignedDownloadForAuthorizedMessage(t *testing.T) {
 		t.Fatalf("blobId branch leaked downloadUrl: %q", result.Blobs[0].DownloadURL)
 	}
 }
+
+func TestMediaReadIssuesSignedDownloadForQuoteBlob(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	ownBlob, err := f.blobs.Put(ctx, []byte("own-silk"), channel.BlobMeta{MIME: "audio/silk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoteBlob, err := f.blobs.Put(ctx, []byte("quote-image"), channel.BlobMeta{MIME: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := f.saveQuoted(t, "conv-a", "m-quote", ownBlob.ID, quoteBlob.ID, channel.EncodingSilk)
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 2 {
+		t.Fatalf("blobs = %+v, want own + quote", result.Blobs)
+	}
+	var quoteEntry *struct {
+		BlobID      string `json:"blobId"`
+		MIME        string `json:"mime"`
+		Encoding    string `json:"encoding"`
+		DownloadURL string `json:"downloadUrl"`
+	}
+	for i := range result.Blobs {
+		if result.Blobs[i].BlobID == quoteBlob.ID {
+			quoteEntry = &result.Blobs[i]
+		}
+	}
+	if quoteEntry == nil {
+		t.Fatalf("quote blob %q missing from blobs = %+v", quoteBlob.ID, result.Blobs)
+	}
+	if quoteEntry.Encoding != channel.EncodingSilk {
+		t.Fatalf("quote encoding = %q", quoteEntry.Encoding)
+	}
+	if quoteEntry.DownloadURL == "" {
+		t.Fatal("quote blob has no downloadUrl")
+	}
+
+	request, err := http.NewRequest(http.MethodGet, f.http.URL+quoteEntry.DownloadURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+f.session.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != "quote-image" {
+		t.Fatalf("quote download = %d %q", response.StatusCode, body)
+	}
+}
+
+func TestMediaReadDeduplicatesQuoteBlobWithOwnSegment(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	blob, err := f.blobs.Put(ctx, []byte("shared"), channel.BlobMeta{MIME: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := f.saveQuoted(t, "conv-a", "m-shared", blob.ID, blob.ID, channel.EncodingSilk)
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 1 || result.Blobs[0].BlobID != blob.ID {
+		t.Fatalf("blobs = %+v, want one deduplicated entry", result.Blobs)
+	}
+}
+
+func TestMediaReadQuoteBlobRespectsAccessScope(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	if err := f.store.SetPluginAccessMode(ctx, "historian", "whitelist"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.AddPluginAccessScope(ctx, "historian", "conv-a"); err != nil {
+		t.Fatal(err)
+	}
+	ownBlob, err := f.blobs.Put(ctx, []byte("own"), channel.BlobMeta{MIME: "audio/silk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoteBlob, err := f.blobs.Put(ctx, []byte("forbidden-quote"), channel.BlobMeta{MIME: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := f.saveQuoted(t, "conv-b", "m-forbidden", ownBlob.ID, quoteBlob.ID, channel.EncodingSilk)
+
+	if _, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	}); !errors.Is(err, channel.ErrPermission) {
+		t.Fatalf("cross-conversation quote read error = %v, want permission", err)
+	}
+}
+
+func TestMediaReadPlainTextQuoteAddsNoBlob(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	ownBlob, err := f.blobs.Put(ctx, []byte("own-only"), channel.BlobMeta{MIME: "audio/silk"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID := f.saveQuoted(t, "conv-a", "m-text-quote", ownBlob.ID, "", "")
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 1 || result.Blobs[0].BlobID != ownBlob.ID {
+		t.Fatalf("blobs = %+v, want only the message's own blob", result.Blobs)
+	}
+}
+
+// saveQuoted persists one message whose own segment references ownBlobID and
+// whose quote carries either a blob segment (quoteBlobID non-empty) or plain
+// text.
+func (f *mediaFixture) saveQuoted(t *testing.T, conversationID, externalID, ownBlobID, quoteBlobID, quoteEncoding string) int64 {
+	t.Helper()
+	segments, err := json.Marshal([]channel.Segment{{
+		Type: channel.SegmentVoice,
+		Media: &channel.Media{
+			Source:   channel.MediaSourceBlob,
+			BlobID:   ownBlobID,
+			Encoding: channel.EncodingSilk,
+			Size:     5,
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := channel.Quote{
+		Ref:    channel.MessageRef{ChannelID: "wechat:default", ID: "ext-" + externalID},
+		Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_quote"},
+	}
+	if quoteBlobID != "" {
+		quote.Segments = []channel.Segment{{
+			Type: channel.SegmentImage,
+			Media: &channel.Media{
+				Source:   channel.MediaSourceBlob,
+				BlobID:   quoteBlobID,
+				Encoding: quoteEncoding,
+			},
+		}}
+	} else {
+		quote.Segments = []channel.Segment{{Type: channel.SegmentText, Text: "纯文本引用"}}
+	}
+	quoteJSON, err := json.Marshal(quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, inserted, err := f.store.SaveMessage(context.Background(), domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     externalID,
+		ConversationID: conversationID,
+		SegmentsJSON:   string(segments),
+		QuoteJSON:      string(quoteJSON),
+		Timestamp:      time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("save quoted message: inserted=%v err=%v", inserted, err)
+	}
+	return id
+}
