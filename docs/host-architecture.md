@@ -468,10 +468,13 @@ v1 只提供上表服务；未列出的能力不属于 v1。
 
 请求消息 ID 或 blob ID，返回：
 
-- blob 元数据（ID、名称、MIME、大小、过期时间）；
-- 插件可用的下载引用。
+- blob 元数据（ID、名称、MIME、编码、大小、过期时间）；
+- 按消息 ID 读取时，附短时 `downloadUrl`。
 
 插件通过扩展协议的 blob 下载端点取字节。宿主不把平台私有 URL 暴露给插件。
+`downloadUrl` 带 `exp`/`conversation`/`sig` 查询参数，签名绑定 blob、插件、
+已授权会话和过期时间（5 分钟）；插件会话缺少有效签名时下载端点返回 403。
+仅按 `blobId` 读取不回 `downloadUrl`；适配器会话仍按会话 token 直连下载。
 
 ### 7.4 `media.put`
 

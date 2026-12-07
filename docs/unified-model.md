@@ -65,6 +65,7 @@ type ReceiveCapabilities struct {
     Video   Capability
     Quote   Capability // 能上报被引用消息
     Mention Capability // 能上报 @ 关系与机器人是否被 @
+    VoiceDelivery string // text | file；缺省按 file
 }
 
 type SessionCapabilities struct {
@@ -106,6 +107,7 @@ type ManageCapabilities struct {
 | `Receive.Image/File/Voice/Video` | 能产生对应媒体段 |
 | `Receive.Quote` | 能上报完整的 `Message.Quote`（被引用消息的发送者、正文和媒体） |
 | `Receive.Mention` | 能上报有序的 `Message.Mentions` |
+| `Receive.VoiceDelivery` | 语音交付方式：`text` 由平台侧转写成文本，`file` 上传原音频到 blob（缺省） |
 | `Session.RecallOwn` | 能撤回自己发送的消息 |
 | `Manage.Invite/Remove` | 拉人入群 / 踢人 |
 | `Manage.Mute/Unmute` | 单个或批量禁言 / 解除禁言 |
@@ -202,7 +204,10 @@ type Media struct {
     Name      string
     MIME      string
     Size      int64
-    Duration  int // 秒
+    Duration  int    // 秒；视频出站使用
+    DurationMs int   // 毫秒；voice 段专用
+    Encoding  string // silk | amr | spx | mp3 | wav | other
+    Format    string // 适配器原始数字码
     Width     int
     Height    int
     Thumbnail *Media

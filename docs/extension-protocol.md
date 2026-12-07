@@ -165,7 +165,7 @@
 | POST | `/v1/sessions/{id}/events` | 扩展 → 宿主 | 入站事件批量提交 |
 | POST | `/v1/sessions/{id}/calls` | 扩展 → 宿主 | 调用宿主服务（history / media / message / tools / channels） |
 | POST | `/v1/sessions/{id}/blobs` | 扩展 → 宿主 | 上传原始媒体文件，返回 `blobId` |
-| GET | `/v1/sessions/{id}/blobs/{blobId}` | 扩展 → 宿主 | 下载宿主提供的原始媒体文件 |
+| GET | `/v1/sessions/{id}/blobs/{blobId}` | 扩展 → 宿主 | 下载宿主提供的原始媒体文件；适配器用会话 token，插件须带 `media.read` 签发的 `exp`/`conversation`/`sig` |
 | POST | `/v1/sessions/{id}/heartbeat` | 扩展 → 宿主 | 心跳；失联超过 3 个周期即回收会话 |
 | DELETE | `/v1/sessions/{id}` | 扩展 → 宿主 | 主动注销（正常退出） |
 

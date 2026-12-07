@@ -274,8 +274,12 @@ ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字�
 
 ### 5.2 媒体
 
-`media.read` 返回 blob 元数据和插件可用的下载引用；插件通过扩展协议的 blob
-端点取字节。`media.put` 接收插件已上传的暂存 blob，返回永久 blob ID。
+`media.read` 按 `(channelId, messageId)` 返回该消息引用的 blob 元数据（含
+`encoding`）和短时 `downloadUrl`；URL 携带 `exp`/`conversation`/`sig`，签名
+绑定 blob、插件、已授权会话和过期时间，当前有效期为 5 分钟。插件用会话 token
+请求该 URL 取字节；缺少签名、签名不符或已过期时宿主返回 403。仅按 `blobId`
+读取时只返回元数据，不返回 `downloadUrl`。`media.put` 接收插件已上传的暂存
+blob，返回永久 blob ID。
 
 当前消息的媒体只给占位符；引用消息的媒体合计不超过 4 MiB（v1 固定，不可配置）
 时内联，超过时只给 blob 引用。
