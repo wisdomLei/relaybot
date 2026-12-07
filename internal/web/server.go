@@ -31,7 +31,7 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed assets/*.js
+//go:embed assets/*.js assets/*.css
 var assetFS embed.FS
 
 const (
@@ -233,6 +233,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /favicon.svg", handleFavicon)
 	mux.HandleFunc("GET /favicon.ico", handleFavicon)
 	mux.HandleFunc("GET /assets/theme.js", handleThemeScript)
+	mux.HandleFunc("GET /assets/console.css", handleAssetStyle)
 	mux.HandleFunc("GET /assets/data.js", handleAssetScript("assets/data.js"))
 	mux.HandleFunc("GET /assets/logs.js", handleAssetScript("assets/logs.js"))
 	mux.HandleFunc("GET /assets/status-poll.js", handleAssetScript("assets/status-poll.js"))
@@ -244,7 +245,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/messages.js", handleAssetScript("assets/messages.js"))
 	mux.HandleFunc("GET /assets/combo.js", handleAssetScript("assets/combo.js"))
 	mux.HandleFunc("GET /assets/install.js", handleAssetScript("assets/install.js"))
+	mux.HandleFunc("GET /assets/settle.js", handleAssetScript("assets/settle.js"))
 	mux.HandleFunc("GET /assets/adapters.js", handleAssetScript("assets/adapters.js"))
+	mux.HandleFunc("GET /assets/save.js", handleAssetScript("assets/save.js"))
 	for _, page := range s.adapterPages {
 		page := page
 		prefix := page.Path + "/"
@@ -321,6 +324,20 @@ func handleAssetScript(names ...string) http.HandlerFunc {
 		}
 		http.Error(w, "script unavailable", http.StatusInternalServerError)
 	}
+}
+
+// handleAssetStyle serves the console stylesheet. It is public because the
+// login and setup pages load it before a session exists, and it carries the
+// colour tokens the theme script reads.
+func handleAssetStyle(w http.ResponseWriter, _ *http.Request) {
+	data, err := assetFS.ReadFile("assets/console.css")
+	if err != nil {
+		http.Error(w, "stylesheet unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
 
 // handleThemeScript serves the light/dark switch. It is public because the

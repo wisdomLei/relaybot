@@ -29,6 +29,7 @@ func (s *Server) handleAdapters(w http.ResponseWriter, r *http.Request, session 
 			view.Owner = settings[prefix+"owner"]
 			view.Mode = strings.TrimSpace(settings[prefix+"mode"])
 			view.ModeLabel = channelModeLabel(view.Mode)
+			view.OwnerOptions = s.channelOwnerOptions(r.Context(), view.ID)
 		}
 	}
 	s.render(w, "adapters.html", data)

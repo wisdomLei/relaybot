@@ -13,7 +13,7 @@
     <span class="muted">修改入口在适配器页的渠道区块，本页只读展示</span>
   </div>
   {{if .AccessChannels}}
-  <table>
+  <div class="table-frame"><table data-live-region="access-channels">
     <tr><th>渠道</th><th>机器人账号</th><th>渠道主人</th><th>默认模式</th></tr>
     {{range .AccessChannels}}
     <tr>
@@ -23,7 +23,7 @@
       <td><span class="badge">{{.ModeLabel}}</span></td>
     </tr>
     {{end}}
-  </table>
+  </table></div>
   {{else}}
   <div class="empty"><strong>没有在线渠道</strong>适配器注册渠道后，这里会列出宿主级的默认唤醒模式。</div>
   {{end}}
@@ -32,10 +32,10 @@
 <div class="card">
   <div class="card-head">
     <h2>会话级覆盖</h2>
-    <span class="muted">settings: conversation.&lt;scopedId&gt;.mode</span>
+    <span class="muted">覆盖渠道默认模式，按会话单独设置</span>
   </div>
   {{if .AccessOverrides}}
-  <table>
+  <div class="table-frame"><table data-live-region="access-overrides">
     <tr><th>渠道</th><th>会话</th><th>覆盖模式</th><th class="narrow">操作</th></tr>
     {{range .AccessOverrides}}
     <tr>
@@ -51,36 +51,44 @@
       </td>
     </tr>
     {{end}}
-  </table>
+  </table></div>
   {{else}}
-  <p class="muted">没有会话级覆盖，全部会话使用渠道默认模式。</p>
+  <p class="muted" data-live-region="access-overrides">没有会话级覆盖，全部会话使用渠道默认模式。</p>
   {{end}}
 
-  <h3>新增 / 修改覆盖</h3>
-  <form method="post" action="/access/conversations">
-    <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <div class="form-grid">
-      <label class="field"><span>渠道</span>
-        <select name="channel">
-          {{range .AccessChannels}}<option value="{{.ID}}">{{.Name}}（{{.ID}}）</option>{{end}}
-        </select>
-      </label>
-      <label class="field"><span>会话</span>
-        <select name="conversation">
-          <option value="">选择会话</option>
-          {{range .AccessConvs}}<option value="{{.ID}}">{{.Title}}（{{.ID}}）</option>{{end}}
-        </select>
-      </label>
-      <label class="field"><span>覆盖模式</span>
-        <select name="mode">
-          <option value="addressed">addressed · 需要唤醒</option>
-          <option value="owner">owner · 仅主人</option>
-          <option value="ambient">ambient · 全部消息</option>
-        </select>
-      </label>
+  <div class="block">
+    <div class="block-head">
+      <h3>新增 / 修改覆盖</h3>
     </div>
-    <button class="primary" type="submit">保存覆盖</button>
-    <p class="hint">addressed：需要 @ 机器人、引用机器人或是主人；owner：只对渠道主人唤醒；ambient：处理所有消息，仅用于可信会话。宿主最多 5 秒内应用。</p>
-  </form>
+    <form method="post" action="/access/conversations">
+      <input type="hidden" name="csrf" value="{{.CSRF}}">
+      <div class="form-grid">
+        <label class="field"><span>渠道</span>
+          <select name="channel" data-combo>
+            {{range .AccessChannels}}<option value="{{.ID}}">{{.Name}}（{{.ID}}）</option>{{end}}
+          </select>
+        </label>
+        <label class="field"><span>会话</span>
+          <select name="conversation" data-combo>
+            <option value="">选择会话</option>
+            {{range .AccessConvs}}<option value="{{.ID}}">{{.Title}}（{{.ID}}）</option>{{end}}
+          </select>
+        </label>
+        <label class="field"><span>覆盖模式</span>
+          <select name="mode">
+            <option value="addressed">addressed · 需要唤醒</option>
+            <option value="owner">owner · 仅主人</option>
+            <option value="ambient">ambient · 全部消息</option>
+          </select>
+        </label>
+      </div>
+      <div class="field-row">
+        <button class="primary" type="submit">保存覆盖</button>
+        <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+      </div>
+      <p class="hint">addressed：需要 @ 机器人、引用机器人或是主人；owner：只对渠道主人唤醒；ambient：处理所有消息，仅用于可信会话。宿主最多 5 秒内应用。</p>
+    </form>
+  </div>
 </div>
+<script src="/assets/combo.js?v={{.Version}}" defer></script>
 {{template "foot" .}}{{end}}

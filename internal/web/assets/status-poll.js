@@ -238,7 +238,36 @@
     }
   }
 
+  // A structural change needs the server to render the page again, but a
+  // reload in the middle of editing throws away whatever the administrator was
+  // typing. While a control inside the status region is focused and still
+  // dirty, the reload is deferred to the next tick instead; a structural change
+  // is rare, so waiting a few seconds costs nothing and losing a half-written
+  // setting costs a lot.
+  function editing() {
+    var active = document.activeElement;
+    if (!active || !region.contains(active)) {
+      return false;
+    }
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+      return false;
+    }
+    if (active.type === "checkbox" || active.type === "radio") {
+      return false;
+    }
+    var current = active.value;
+    var initial = active.defaultValue !== undefined ? active.defaultValue : current;
+    return current !== initial;
+  }
+
+  var reloadDeferred = false;
+
   function reload() {
+    if (editing()) {
+      reloadDeferred = true;
+      return;
+    }
+    reloadDeferred = false;
     window.location.reload();
   }
 
@@ -279,5 +308,18 @@
     if (document.visibilityState === "visible") {
       poll();
     }
+  });
+  // The next tick re-detects the same structural change on its own, so a
+  // deferred reload is never lost. Leaving the field is the earlier, more
+  // responsive moment to honour it: the text is already committed or abandoned.
+  document.addEventListener("focusout", function () {
+    if (!reloadDeferred) {
+      return;
+    }
+    window.setTimeout(function () {
+      if (reloadDeferred && !editing()) {
+        reload();
+      }
+    }, 0);
   });
 })();
