@@ -180,6 +180,79 @@ func TestIngestPromotesStagedBlobBeforeSaving(t *testing.T) {
 	}
 }
 
+// TestIngestPromotesQuotedBlobToPermanent covers the quote-media contract: a
+// staged blob referenced only by the quoted message's segments is promoted
+// alongside the message's own segments before the row is saved, so the
+// QuoteJSON blob id survives the staging TTL.
+func TestIngestPromotesQuotedBlobToPermanent(t *testing.T) {
+	env := newTestEnv(t)
+	blobs, err := blobstore.New(filepath.Join(t.TempDir(), "media"), 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.engine.SetBlobStore(blobs)
+	ctx := context.Background()
+	staged, err := blobs.Put(ctx, []byte("quote-image"), channel.BlobMeta{
+		MIME: "application/octet-stream",
+		TTL:  time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staged.ExpiresAt.IsZero() {
+		t.Fatal("staged blob is already permanent")
+	}
+	incoming := Inbound{
+		ChannelID: "wechat:default", ExternalID: "m-quote-media",
+		Kind: channel.MessageKindChat, MessageType: "text",
+		ChatType: "group", RoomID: "room@chatroom", SenderID: "wxid_a",
+		Body: "看这张图", Timestamp: time.Now(),
+		Segments: channel.TextSegments("看这张图"),
+		Quote: &channel.Quote{
+			Ref: channel.MessageRef{ChannelID: "wechat:default", ID: "ext-quoted"},
+			Segments: []channel.Segment{{
+				Type: channel.SegmentImage,
+				Media: &channel.Media{
+					Source:   channel.MediaSourceBlob,
+					BlobID:   staged.ID,
+					Encoding: channel.EncodingSilk,
+				},
+			}},
+		},
+	}
+	if _, _, err := env.engine.ingest(ctx, incoming); err != nil {
+		t.Fatal(err)
+	}
+	messages, err := env.store.SearchMessages(ctx, domain.MessageFilter{Limit: 10})
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("messages = %#v, %v", messages, err)
+	}
+	if messages[0].QuoteJSON == "" {
+		t.Fatal("QuoteJSON is empty")
+	}
+	var quote channel.Quote
+	if err := json.Unmarshal([]byte(messages[0].QuoteJSON), &quote); err != nil {
+		t.Fatalf("quote json %q: %v", messages[0].QuoteJSON, err)
+	}
+	if len(quote.Segments) != 1 || quote.Segments[0].Media == nil {
+		t.Fatalf("quote segments = %+v", quote.Segments)
+	}
+	media := quote.Segments[0].Media
+	if media.BlobID != staged.ID || media.Encoding != channel.EncodingSilk {
+		t.Fatalf("stored quote media = %+v", media)
+	}
+	if media.MIME != "audio/silk" {
+		t.Fatalf("MIME = %q, want encoding-derived audio/silk", media.MIME)
+	}
+	permanent, err := blobs.Stat(media.BlobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !permanent.ExpiresAt.IsZero() {
+		t.Fatalf("quoted blob still expires at %v", permanent.ExpiresAt)
+	}
+}
+
 // TestIngestPromotesVoiceBlobToPermanent covers the voice archive contract: a
 // staged voice blob is promoted before the row is saved, the stored segment
 // keeps durationMs/encoding, and the blob no longer expires.

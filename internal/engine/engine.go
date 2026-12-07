@@ -642,6 +642,13 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		return ingestedMessage{}, false, errors.New("message has no conversation identity")
 	}
 	incoming.Segments = e.promoteSegments(ctx, incoming.Segments)
+	// Quoted media is persisted in QuoteJSON too, so its staging blobs must be
+	// promoted alongside the message's own segments before the row is saved.
+	if incoming.Quote != nil {
+		quote := *incoming.Quote
+		quote.Segments = e.promoteSegments(ctx, quote.Segments)
+		incoming.Quote = &quote
+	}
 	isSelf := account.ID != "" && incoming.wireSenderID() == account.ID
 	message := domain.Message{
 		ChannelID:        string(incoming.ChannelID),
