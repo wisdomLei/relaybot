@@ -528,17 +528,27 @@ type pageData struct {
 	DataError           string
 	// DataPresets are the read-only shortcut queries rendered as buttons.
 	DataPresets []dataPreset
-	// LogSources/LogSource drive the unified log window's source picker.
+	// LogSources/LogSource drive the unified log window's tabs and its initial
+	// selection (?source=).
 	LogSources []logSource
 	LogSource  string
 }
 
 func (s *Server) baseData(r *http.Request, session store.AdminSession, title string) pageData {
+	// The layout renders the log sheet on every authenticated page, so every
+	// page needs the tab list. An unknown ?source= falls back to the host tab.
+	sources := s.logSources(r.Context())
+	requested := strings.TrimSpace(r.URL.Query().Get("source"))
+	if !logSourceKnown(sources, requested) {
+		requested = "host"
+	}
 	return pageData{
 		Title: title, Actor: session.Actor, CSRF: session.CSRF, Nav: navKey(r.URL.Path),
 		Message: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("err"),
 		Version: panelVersion, AdapterPages: s.adapterPageViews(),
 		PendingCapabilityGroups: s.pendingCapabilityGroups(r.Context(), s.pluginViews()),
+		LogSources:               sources,
+		LogSource:                requested,
 	}
 }
 

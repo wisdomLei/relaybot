@@ -246,6 +246,7 @@ func TestNonBinaryControlsAreNotSwitches(t *testing.T) {
 		`action="/adapters/wechat-adapter/autostart"`,
 		`name="autostart" value="1"`,
 		`href="/logs?source=adapter:wechat-adapter"`,
+		`data-log-open-source="adapter:wechat-adapter"`,
 	} {
 		if !strings.Contains(adapters, want) {
 			t.Fatalf("the adapter lifecycle controls are missing %q", want)

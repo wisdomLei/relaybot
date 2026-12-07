@@ -2,7 +2,7 @@
 <div class="page-head">
   <div>
     <h1>日志</h1>
-    <div class="sub">宿主与每个适配器 / 插件进程的日志，按来源筛选</div>
+    <div class="sub">宿主与每个适配器 / 插件进程各占一个标签；右下角的运行日志按钮随时打开同一组标签</div>
   </div>
   <div class="page-head-actions">
     <label class="checks"><input type="checkbox" data-log-follow checked> 跟随最新</label>
@@ -10,14 +10,9 @@
 </div>
 {{template "flash" .}}
 
-<div class="card log-shell" data-logger>
+<div class="card log-shell" data-logger data-log-default-source="{{.LogSource}}">
+  {{template "log-tabs" .}}
   <div class="log-page-toolbar">
-    <label class="field field-inline">
-      <span>来源</span>
-      <select data-log-source title="日志来源">
-        {{range .LogSources}}<option value="{{.ID}}" {{if eq .ID $.LogSource}}selected{{end}}>{{.Label}}</option>{{end}}
-      </select>
-    </label>
     <select data-log-level title="日志级别">
       <option value="">全部级别</option>
       <option value="DEBUG">DEBUG</option>
@@ -31,7 +26,6 @@
     <span class="log-count" data-log-count></span>
   </div>
   <div class="log-view log-page-view" data-log-view tabindex="0"></div>
-  <div class="log-more" data-log-more hidden>加载更早的日志</div>
-  <div class="hint">宿主日志是结构化 JSON 行（时间、级别、组件、字段）；适配器和插件 runner 的日志是进程原样输出，按来源归在一起。级别与关键字只过滤已加载的行；“加载更早”向文件开头翻页。</div>
+  <div class="hint">宿主日志是结构化 JSON 行（时间、级别、组件、字段）；适配器和插件 runner 的日志是进程原样输出，各自归到对应标签。级别与关键字只过滤当前标签已加载的行；向上滚动到顶部时自动加载更早的日志。</div>
 </div>
 {{template "foot" .}}{{end}}

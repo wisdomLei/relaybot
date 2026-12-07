@@ -103,7 +103,7 @@
               <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启，宿主重启后自动拉起{{else}}已关闭，重启后需手动启动{{end}}</span></span>
             </button>
           </form>
-          <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}">查看日志</a>
+          <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}" data-log-open-source="plugin:{{$plugin}}">查看日志</a>
         </div>
         <p class="hint">这个插件是宿主安装的包，进程由本机 runner 启动和停止。日志已并入统一的“日志”页，按来源筛选。</p>
         {{else}}
@@ -590,7 +590,7 @@
             <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启{{else}}已关闭{{end}}</span></span>
           </button>
         </form>
-        <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}">查看日志</a>
+        <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}" data-log-open-source="plugin:{{$plugin}}">查看日志</a>
       </div>
       {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线插件不显示宿主服务、数据权限和设置；这些在插件注册上线后按插件 ID 合并显示在“在线会话”里。权限决定保存在宿主，插件下次注册时沿用。</p>

@@ -36,10 +36,13 @@ type logLine struct {
 	Fields map[string]string `json:"fields,omitempty"`
 }
 
-// logSource is one selectable source in the unified log window.
+// logSource is one tab in the unified log window: the host log plus one tab
+// per installed adapter/plugin. Label is the full title shown in tooltips and
+// on the full-page view; Tab is the short name the sheet renders.
 type logSource struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	Tab   string `json:"tab"`
 	Kind  string `json:"kind"`
 }
 
@@ -55,25 +58,15 @@ type logTailPayload struct {
 // handleLogsPage renders the full-page log viewer. The lines themselves are
 // loaded by GET /api/logs/tail, the same endpoint the bottom drawer uses.
 func (s *Server) handleLogsPage(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	data := s.baseData(r, session, "日志")
-	sources := s.logSources(r.Context())
-	data.LogSources = sources
-	requested := strings.TrimSpace(r.URL.Query().Get("source"))
-	if requested == "" {
-		requested = "host"
-	}
-	data.LogSource = requested
-	if !logSourceKnown(sources, requested) {
-		data.LogSource = "host"
-	}
-	s.render(w, "logs.html", data)
+	// baseData already resolves the tab list and the ?source= selection.
+	s.render(w, "logs.html", s.baseData(r, session, "日志"))
 }
 
 // logSources is the list the unified log window offers: the host's own log and
 // every installed adapter/plugin whose runner log the host can read. An
 // external process has no runner log, so it is not offered.
 func (s *Server) logSources(ctx context.Context) []logSource {
-	sources := []logSource{{ID: "host", Label: "宿主 · relaybot.log", Kind: "host"}}
+	sources := []logSource{{ID: "host", Label: "宿主 · relaybot.log", Tab: "宿主", Kind: "host"}}
 	if s.adapterController != nil {
 		if installs, err := s.adapterController.ListInstalled(ctx); err == nil {
 			for _, install := range installs {
@@ -82,7 +75,8 @@ func (s *Server) logSources(ctx context.Context) []logSource {
 					label = install.ID
 				}
 				sources = append(sources, logSource{
-					ID: "adapter:" + install.ID, Label: "适配器 · " + label, Kind: "adapter",
+					ID: "adapter:" + install.ID, Label: "适配器 · " + label,
+					Tab: label, Kind: "adapter",
 				})
 			}
 		}
@@ -95,18 +89,33 @@ func (s *Server) logSources(ctx context.Context) []logSource {
 					label = install.ID
 				}
 				sources = append(sources, logSource{
-					ID: "plugin:" + install.ID, Label: "插件 · " + label, Kind: "plugin",
+					ID: "plugin:" + install.ID, Label: "插件 · " + label,
+					Tab: label, Kind: "plugin",
 				})
 			}
 		}
 	}
-	sort.Slice(sources, func(i, j int) bool {
-		if sources[i].Kind != sources[j].Kind {
-			return sources[i].Kind < sources[j].Kind
+	sort.SliceStable(sources, func(i, j int) bool {
+		left, right := sourceRank(sources[i].Kind), sourceRank(sources[j].Kind)
+		if left != right {
+			return left < right
 		}
 		return sources[i].Label < sources[j].Label
 	})
 	return sources
+}
+
+// sourceRank puts the host log first, then adapters, then plugins. The sheet
+// opens on the host tab, so it should also be the leftmost one.
+func sourceRank(kind string) int {
+	switch kind {
+	case "host":
+		return 0
+	case "adapter":
+		return 1
+	default:
+		return 2
+	}
 }
 
 func logSourceKnown(sources []logSource, id string) bool {

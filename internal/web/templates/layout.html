@@ -113,9 +113,9 @@
 <script src="/assets/capabilities.js?v={{.Version}}" defer></script>
 {{end}}
 <button class="log-fab" type="button" data-log-open aria-label="打开运行日志"><span class="log-fab-dot"></span>运行日志</button>
-<div class="log-sheet" data-log-sheet data-logger aria-hidden="true">
+<div class="log-sheet" data-log-sheet data-logger data-log-default-source="{{.LogSource}}" aria-hidden="true">
   <div class="log-sheet-head">
-    <div class="log-term-title"><strong>运行日志</strong><span class="log-term-meta">宿主 · relaybot.log</span></div>
+    <div class="log-term-title"><strong>运行日志</strong><span class="log-term-meta">宿主与扩展进程</span></div>
     <div class="log-toolbar">
       <select data-log-level title="日志级别">
         <option value="">全部级别</option>
@@ -124,14 +124,16 @@
         <option value="WARN">WARN</option>
         <option value="ERROR">ERROR</option>
       </select>
-      <input type="search" data-log-search placeholder="grep 已加载日志…">
+      <input type="search" data-log-search placeholder="grep 当前标签…">
       <span class="log-count" data-log-count></span>
+      <button class="log-refresh" type="button" data-log-refresh title="重新加载当前标签">刷新</button>
       <a class="log-open-page" href="/logs">完整日志</a>
     </div>
     <button class="log-close" type="button" data-log-close title="关闭" aria-label="关闭日志">
       <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
     </button>
   </div>
+  {{template "log-tabs" .}}
   <div class="log-view" data-log-view tabindex="0"></div>
 </div>
 {{/* Last on purpose: save.js installs its submit listener after every page
@@ -145,3 +147,13 @@
 {{end}}
 
 {{define "flash"}}{{if .Message}}<div class="flash">{{.Message}}</div>{{end}}{{if .Error}}<div class="flash error">{{.Error}}</div>{{end}}{{end}}
+
+{{define "log-tabs"}}
+<div class="log-tabs" data-log-tabs role="tablist" aria-label="日志来源">
+  {{$root := .}}{{range .LogSources}}
+  <button type="button" role="tab" class="log-tab source-{{.Kind}}" data-log-tab="{{.ID}}" aria-selected="{{if eq .ID $root.LogSource}}true{{else}}false{{end}}" aria-label="{{.Label}}" title="{{.Label}}">
+    <span class="log-tab-dot" aria-hidden="true"></span><span class="log-tab-name">{{.Tab}}</span>
+  </button>
+  {{end}}
+</div>
+{{end}}

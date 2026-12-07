@@ -99,7 +99,7 @@
               <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启，宿主重启后自动拉起{{else}}已关闭，重启后需手动启动{{end}}</span></span>
             </button>
           </form>
-          <a class="btn sm ghost" href="/logs?source=adapter:{{.ID}}">查看日志</a>
+          <a class="btn sm ghost" href="/logs?source=adapter:{{.ID}}" data-log-open-source="adapter:{{.ID}}">查看日志</a>
         </div>
         <p class="hint">日志已并入统一的“日志”页，按来源筛选；这里不再单独展示。</p>
         {{else}}
@@ -367,7 +367,7 @@
             <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启{{else}}已关闭{{end}}</span></span>
           </button>
         </form>
-        <a class="btn sm ghost" href="/logs?source=adapter:{{$adapter}}">查看日志</a>
+        <a class="btn sm ghost" href="/logs?source=adapter:{{$adapter}}" data-log-open-source="adapter:{{$adapter}}">查看日志</a>
       </div>
       {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个适配器，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线适配器不显示渠道和登录入口；进程上线后按适配器 ID 合并显示在“在线进程”里。</p>

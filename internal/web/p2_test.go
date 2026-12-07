@@ -334,11 +334,42 @@ func TestLogsPageRenders(t *testing.T) {
 	}
 	body := recorder.Body.String()
 	for _, want := range []string{
-		"日志", "全部级别", "data-log-view", "data-log-search", "data-log-more",
-		"/assets/logs.js", `href="/logs"`,
+		"日志", "全部级别", "data-log-view", "data-log-search", "data-log-tabs",
+		"data-log-tab", "/assets/logs.js", `href="/logs"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("logs page missing %q", want)
+		}
+	}
+}
+
+// Every authenticated page carries the bottom log sheet: the fab, the sheet,
+// its source tabs and the close control. The card links that jump into a
+// source tab rely on the same markup.
+func TestAuthenticatedPagesCarryLogSheetTabs(t *testing.T) {
+	server := newTestServer(t)
+	server.SetAdapterController(&fakeAdapterController{
+		installed: []AdapterInstallView{{ID: "wechat", DisplayName: "微信适配器", Version: "1.2.3"}},
+		runner:    true,
+	})
+	server.SetPluginController(&fakePluginController{
+		installed: []PluginInstallView{{ID: "echo", DisplayName: "回声机器人", Version: "2.0.0"}},
+	})
+	for _, path := range []string{"/", "/messages", "/adapters", "/plugins", "/access", "/audit", "/logs", "/data"} {
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, authenticatedRequest(t, path))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, want := range []string{
+			`data-log-open`, `data-log-sheet`, `data-log-tabs`,
+			`data-log-tab="host"`, `data-log-tab="adapter:wechat"`, `data-log-tab="plugin:echo"`,
+			`data-log-close`, "/assets/logs.js",
+		} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s is missing the log sheet control %q", path, want)
+			}
 		}
 	}
 }

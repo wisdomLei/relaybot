@@ -1,50 +1,95 @@
-// Unified log viewer. One window shows the host log and every installed
-// adapter/plugin runner log; GET /api/logs/tail takes a `source` parameter
-// ("host", "adapter:<id>", "plugin:<id>") and returns the same line shape for
-// all of them, so the filters and the renderer are shared.
+// Unified log viewer with one tab per source.
 //
-// Two instances live on a page: the full-page view on /logs (with a source
-// picker) and the quick drawer the layout offers on every page (host log).
-// Each is initialised independently from its own [data-logger] root; a global
-// querySelector would make the page view steal the drawer's controls.
+// GET /api/logs/tail?source=host|adapter:<id>|plugin:<id> returns the same line
+// shape for every source. The layout puts a bottom sheet behind the fixed
+// "运行日志" button on every authenticated page; /logs renders the same tabs
+// inline. Each [data-logger] root is independent: it owns its tabs, its loaded
+// pages and its filter state, so the page view never steals the sheet's data.
+//
+// The sheet follows the wxbot skeleton: a fixed fab opens a bottom sheet, the
+// toolbar filters the active tab, scrolling to the top loads older pages, and
+// Escape or the close button hides it. Clicks are delegated from the document
+// so a re-rendered page can never leave the button without a handler.
 (function () {
   "use strict";
+
+  var PAGE_SIZE = 200;
+
+  function shortTime(value) {
+    if (!value) {
+      return "";
+    }
+    var parsed = new Date(value);
+    if (isNaN(parsed.getTime())) {
+      return value;
+    }
+    var pad = function (number) {
+      return number < 10 ? "0" + number : String(number);
+    };
+    return pad(parsed.getMonth() + 1) + "-" + pad(parsed.getDate()) + " " +
+      pad(parsed.getHours()) + ":" + pad(parsed.getMinutes()) + ":" + pad(parsed.getSeconds());
+  }
+
+  function sourceOf(entry) {
+    return String(entry.source || "host");
+  }
+
+  function element(className, text) {
+    var node = document.createElement("span");
+    node.className = className;
+    if (text !== undefined && text !== null) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
 
   function install(root, lazy) {
     var view = root.querySelector("[data-log-view]");
     if (!view) {
       return null;
     }
-    var sourceSelect = root.querySelector("[data-log-source]");
     var levelSelect = root.querySelector("[data-log-level]");
     var searchInput = root.querySelector("[data-log-search]");
     var refreshButton = root.querySelector("[data-log-refresh]");
-    var moreButton = root.querySelector("[data-log-more]");
     var countLabel = root.querySelector("[data-log-count]");
     var followBox = root.querySelector("[data-log-follow]");
+    var tabs = Array.prototype.slice.call(root.querySelectorAll("[data-log-tab]"));
 
-    var lines = [];
-    var nextBefore = 0;
-    var hasMore = false;
-    var loading = false;
-
-    function shortTime(value) {
-      if (!value) {
-        return "";
-      }
-      var parsed = new Date(value);
-      if (isNaN(parsed.getTime())) {
-        return value;
-      }
-      var pad = function (number) {
-        return number < 10 ? "0" + number : String(number);
-      };
-      return pad(parsed.getMonth() + 1) + "-" + pad(parsed.getDate()) + " " +
-        pad(parsed.getHours()) + ":" + pad(parsed.getMinutes()) + ":" + pad(parsed.getSeconds());
+    var defaultSource = root.getAttribute("data-log-default-source") || "";
+    if (!hasTab(defaultSource)) {
+      defaultSource = tabs.length ? tabs[0].getAttribute("data-log-tab") : "host";
     }
 
-    function sourceOf(entry) {
-      return String(entry.source || "host");
+    var state = {
+      source: defaultSource,
+      entries: [],
+      nextBefore: 0,
+      hasMore: false,
+      loadingOlder: false,
+      controller: null,
+      generation: 0
+    };
+
+    function hasTab(source) {
+      for (var index = 0; index < tabs.length; index++) {
+        if (tabs[index].getAttribute("data-log-tab") === source) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function selectTab(source) {
+      state.source = source;
+      for (var index = 0; index < tabs.length; index++) {
+        var tab = tabs[index];
+        tab.setAttribute("aria-selected",
+          tab.getAttribute("data-log-tab") === source ? "true" : "false");
+      }
+    }
+
+    function nearBottom() {
+      return view.scrollHeight - view.scrollTop - view.clientHeight < 48;
     }
 
     function matches(entry) {
@@ -56,153 +101,218 @@
       if (!keyword) {
         return true;
       }
-      if (String(entry.message || "").toLowerCase().indexOf(keyword) >= 0) {
-        return true;
-      }
-      if (String(entry.component || "").toLowerCase().indexOf(keyword) >= 0) {
-        return true;
-      }
-      if (sourceOf(entry).toLowerCase().indexOf(keyword) >= 0) {
-        return true;
-      }
       var fields = entry.fields || {};
-      var keys = Object.keys(fields);
-      for (var index = 0; index < keys.length; index++) {
-        if (keys[index].toLowerCase().indexOf(keyword) >= 0 ||
-            String(fields[keys[index]]).toLowerCase().indexOf(keyword) >= 0) {
-          return true;
-        }
-      }
-      return false;
+      var parts = [
+        entry.time, entry.level, entry.message, entry.component, sourceOf(entry)
+      ];
+      Object.keys(fields).forEach(function (key) {
+        parts.push(key + "=" + fields[key]);
+      });
+      return parts.join(" ").toLowerCase().indexOf(keyword) >= 0;
     }
 
     function buildLine(entry) {
       var row = document.createElement("div");
       row.className = "log-line";
+      row.setAttribute("data-level", entry.level || "");
+      row.appendChild(element("lt", shortTime(entry.time)));
 
-      var time = document.createElement("span");
-      time.className = "lt";
-      time.textContent = shortTime(entry.time);
-      row.appendChild(time);
-
-      var level = document.createElement("span");
       var levelName = String(entry.level || "").toUpperCase();
-      level.className = "lv " + levelName;
-      level.textContent = levelName;
-      row.appendChild(level);
+      row.appendChild(element("lv " + levelName, levelName));
 
-      var source = document.createElement("span");
-      source.className = "src source-" + sourceOf(entry).split(":")[0];
-      source.textContent = sourceOf(entry).replace(/^host$/, "宿主");
-      row.appendChild(source);
+      var source = sourceOf(entry);
+      var sourceNode = element("src source-" + source.split(":")[0],
+        source.replace(/^host$/, "宿主"));
+      row.appendChild(sourceNode);
 
-      var component = document.createElement("span");
-      component.className = "comp";
-      component.textContent = entry.component || "";
-      row.appendChild(component);
+      row.appendChild(element("comp", entry.component || ""));
 
-      var message = document.createElement("span");
-      message.className = "msg";
-      message.textContent = entry.message || "";
+      var message = element("msg", entry.message || "");
       var fields = entry.fields || {};
       Object.keys(fields).sort().forEach(function (key) {
-        var attribute = document.createElement("span");
-        attribute.className = "attrs";
-        attribute.textContent = key + "=" + fields[key];
-        message.appendChild(attribute);
+        message.appendChild(element("attrs", key + "=" + fields[key]));
       });
       row.appendChild(message);
       return row;
     }
 
-    function render() {
-      var visible = lines.filter(matches);
+    function moreRow() {
+      var row = document.createElement("div");
+      row.className = "log-more" + (state.loadingOlder ? " loading" : "");
+      if (state.loadingOlder) {
+        row.textContent = "↑ 正在加载更早的日志…";
+      } else if (state.hasMore) {
+        row.textContent = "↑ 向上滚动加载更早的日志";
+        row.addEventListener("click", loadOlder);
+      } else {
+        row.textContent = "── 已到日志开头 ──";
+      }
+      return row;
+    }
+
+    function paint() {
+      var stick = nearBottom();
       view.textContent = "";
-      if (!visible.length) {
+      if (state.entries.length) {
+        view.appendChild(moreRow());
+      }
+      var shown = 0;
+      var fragment = document.createDocumentFragment();
+      state.entries.forEach(function (entry) {
+        if (!matches(entry)) {
+          return;
+        }
+        shown++;
+        fragment.appendChild(buildLine(entry));
+      });
+      if (shown === 0) {
         var empty = document.createElement("div");
         empty.className = "log-empty";
-        empty.textContent = lines.length ? "没有匹配当前筛选条件的行。" : "还没有日志。";
+        empty.textContent = state.entries.length
+          ? "没有符合当前级别或搜索条件的日志。"
+          : "这个来源还没有日志。";
         view.appendChild(empty);
       } else {
-        visible.forEach(function (entry) {
-          view.appendChild(buildLine(entry));
-        });
+        view.appendChild(fragment);
       }
       if (countLabel) {
-        countLabel.textContent = visible.length + " / " + lines.length + " 行";
+        var filtered = levelSelect && levelSelect.value ||
+          searchInput && searchInput.value.trim();
+        if (filtered) {
+          countLabel.textContent = "显示 " + shown + " / " + state.entries.length + " 行";
+        } else {
+          countLabel.textContent = state.entries.length + " 行" +
+            (state.hasMore ? " · 顶部加载更早" : " · 已到开头");
+        }
       }
-      if (moreButton) {
-        moreButton.hidden = !hasMore;
-        moreButton.classList.remove("loading");
+      if (stick) {
+        view.scrollTop = view.scrollHeight;
       }
     }
 
-    function currentSource() {
-      return sourceSelect ? sourceSelect.value || "host" : "host";
+    function clear() {
+      state.generation++;
+      if (state.controller) {
+        state.controller.abort();
+        state.controller = null;
+      }
+      state.entries = [];
+      state.nextBefore = 0;
+      state.hasMore = false;
+      state.loadingOlder = false;
+      view.textContent = "";
+      if (countLabel) {
+        countLabel.textContent = "";
+      }
     }
 
-    function fetchPage(before, append) {
-      if (loading) {
+    function request(url) {
+      if (state.controller) {
+        state.controller.abort();
+      }
+      state.controller = new AbortController();
+      return fetch(url, {
+        credentials: "same-origin",
+        headers: { "Accept": "application/json" },
+        signal: state.controller.signal
+      }).then(function (response) {
+        if (!response.ok) {
+          throw new Error("HTTP " + response.status);
+        }
+        return response.json();
+      });
+    }
+
+    function showError(error) {
+      state.entries = [];
+      state.nextBefore = 0;
+      state.hasMore = false;
+      view.textContent = "";
+      var empty = document.createElement("div");
+      empty.className = "log-empty log-error";
+      empty.textContent = "运行日志暂时无法读取（" + error.message + "）。";
+      view.appendChild(empty);
+      if (countLabel) {
+        countLabel.textContent = "";
+      }
+    }
+
+    function loadLatest() {
+      var generation = state.generation;
+      state.entries = [];
+      state.nextBefore = 0;
+      state.hasMore = true;
+      state.loadingOlder = false;
+      view.textContent = "";
+      var loading = document.createElement("div");
+      loading.className = "log-empty";
+      loading.textContent = "正在读取最新日志…";
+      view.appendChild(loading);
+      if (countLabel) {
+        countLabel.textContent = "正在加载…";
+      }
+      var source = state.source;
+      request("/api/logs/tail?lines=" + PAGE_SIZE + "&source=" + encodeURIComponent(source))
+        .then(function (payload) {
+          if (generation !== state.generation) {
+            return;
+          }
+          state.entries = Array.isArray(payload.lines) ? payload.lines : [];
+          state.nextBefore = Number(payload.next_before) || 0;
+          state.hasMore = Boolean(payload.has_more) && state.nextBefore > 0;
+          paint();
+          view.scrollTop = view.scrollHeight;
+        })
+        .catch(function (error) {
+          if (generation !== state.generation || error.name === "AbortError") {
+            return;
+          }
+          showError(error);
+        });
+    }
+
+    function loadOlder() {
+      if (state.loadingOlder || !state.hasMore || state.nextBefore <= 0) {
         return;
       }
-      loading = true;
-      if (moreButton) {
-        moreButton.classList.add("loading");
-      }
-      var url = "/api/logs/tail?lines=200&source=" + encodeURIComponent(currentSource());
-      if (before > 0) {
-        url += "&before=" + before;
-      }
-      fetch(url, {
-        credentials: "same-origin",
-        headers: { "Accept": "application/json" }
-      }).then(function (response) {
-        return response.json();
-      }).then(function (payload) {
-        var fetched = payload.lines || [];
-        if (append) {
-          lines = fetched.concat(lines);
-        } else {
-          lines = fetched;
-        }
-        nextBefore = payload.next_before || 0;
-        hasMore = Boolean(payload.has_more) && nextBefore > 0;
-        render();
-        if (!append && followBox && followBox.checked) {
-          view.scrollTop = view.scrollHeight;
-        }
-      }).catch(function () {
-        // A failed read leaves the already-loaded lines in place.
-      }).then(function () {
-        loading = false;
-      });
+      var generation = state.generation;
+      state.loadingOlder = true;
+      var beforeHeight = view.scrollHeight;
+      var beforeTop = view.scrollTop;
+      paint();
+      request("/api/logs/tail?lines=" + PAGE_SIZE +
+          "&source=" + encodeURIComponent(state.source) +
+          "&before=" + encodeURIComponent(String(state.nextBefore)))
+        .then(function (payload) {
+          if (generation !== state.generation) {
+            return;
+          }
+          var incoming = Array.isArray(payload.lines) ? payload.lines : [];
+          state.entries = incoming.concat(state.entries);
+          state.nextBefore = Number(payload.next_before) || 0;
+          state.hasMore = Boolean(payload.has_more) && state.nextBefore > 0;
+          state.loadingOlder = false;
+          paint();
+          view.scrollTop = view.scrollHeight - beforeHeight + beforeTop;
+        })
+        .catch(function (error) {
+          if (generation !== state.generation || error.name === "AbortError") {
+            return;
+          }
+          state.loadingOlder = false;
+          paint();
+        });
     }
 
+    // install-time wiring ---------------------------------------------------
     if (levelSelect) {
-      levelSelect.addEventListener("change", render);
+      levelSelect.addEventListener("change", paint);
     }
     if (searchInput) {
-      searchInput.addEventListener("input", render);
-    }
-    if (sourceSelect) {
-      sourceSelect.addEventListener("change", function () {
-        lines = [];
-        nextBefore = 0;
-        hasMore = false;
-        fetchPage(0, false);
-      });
+      searchInput.addEventListener("input", paint);
     }
     if (refreshButton) {
-      refreshButton.addEventListener("click", function () {
-        fetchPage(0, false);
-      });
-    }
-    if (moreButton) {
-      moreButton.addEventListener("click", function () {
-        if (hasMore && nextBefore > 0) {
-          fetchPage(nextBefore, true);
-        }
-      });
+      refreshButton.addEventListener("click", loadLatest);
     }
     if (followBox) {
       followBox.addEventListener("change", function () {
@@ -211,57 +321,130 @@
         }
       });
     }
+    root.addEventListener("click", function (event) {
+      var tab = event.target && event.target.closest
+        ? event.target.closest("[data-log-tab]")
+        : null;
+      if (!tab || !root.contains(tab)) {
+        return;
+      }
+      event.preventDefault();
+      var source = tab.getAttribute("data-log-tab");
+      if (source === state.source) {
+        return;
+      }
+      selectTab(source);
+      loadLatest();
+    });
+    view.addEventListener("scroll", function () {
+      if (state.loadingOlder || !state.hasMore) {
+        return;
+      }
+      if (view.scrollHeight <= view.clientHeight + 8) {
+        return;
+      }
+      if (view.scrollTop <= 32) {
+        loadOlder();
+      }
+    }, { passive: true });
 
+    selectTab(state.source);
     if (!lazy) {
-      fetchPage(0, false);
+      loadLatest();
     }
-    return { load: function () { fetchPage(0, false); } };
+    return {
+      load: loadLatest,
+      clear: clear,
+      openSource: function (source) {
+        if (source && hasTab(source)) {
+          selectTab(source);
+        }
+        loadLatest();
+      }
+    };
   }
 
+  // Every root is independent. The sheet is lazy: it loads only when opened.
   Array.prototype.forEach.call(document.querySelectorAll("[data-logger]"), function (root) {
-    var isDrawer = root.hasAttribute("data-log-sheet");
-    var viewer = install(root, isDrawer);
-    if (isDrawer && viewer) {
+    var viewer = install(root, root.hasAttribute("data-log-sheet"));
+    if (viewer) {
       root._logViewer = viewer;
     }
   });
 
-  // ---- quick drawer -------------------------------------------------------
+  // ---- bottom sheet -------------------------------------------------------
   var sheet = document.querySelector("[data-log-sheet]");
+  var fab = document.querySelector("[data-log-open]");
   if (!sheet) {
     return;
   }
-  var opener = document.querySelector("[data-log-open]");
-  var closer = sheet.querySelector("[data-log-close]");
+  var viewer = sheet._logViewer;
 
-  function openDrawer() {
+  function openSheet(source) {
+    var wasOpen = sheet.classList.contains("open");
     sheet.classList.add("open");
     sheet.setAttribute("aria-hidden", "false");
-    if (opener) {
-      opener.hidden = true;
+    if (fab) {
+      fab.classList.add("hidden");
     }
-    if (sheet._logViewer) {
-      sheet._logViewer.load();
+    if (!viewer) {
+      return;
+    }
+    if (source) {
+      viewer.openSource(source);
+    } else if (!wasOpen) {
+      viewer.load();
     }
   }
 
-  function closeDrawer() {
+  function closeSheet() {
+    if (!sheet.classList.contains("open")) {
+      return;
+    }
     sheet.classList.remove("open");
     sheet.setAttribute("aria-hidden", "true");
-    if (opener) {
-      opener.hidden = false;
+    if (fab) {
+      fab.classList.remove("hidden");
+    }
+    if (viewer) {
+      viewer.clear();
     }
   }
 
-  if (opener) {
-    opener.addEventListener("click", openDrawer);
-  }
-  if (closer) {
-    closer.addEventListener("click", closeDrawer);
-  }
-  document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape" && sheet.classList.contains("open")) {
-      closeDrawer();
+  // Delegated so the fab keeps working even if another script replaces markup
+  // or a reload happens while the handler is attached.
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    if (!target || !target.closest) {
+      return;
+    }
+    var closer = target.closest("[data-log-close]");
+    if (closer) {
+      event.preventDefault();
+      closeSheet();
+      return;
+    }
+    var sourceLink = target.closest("[data-log-open-source]");
+    if (sourceLink) {
+      event.preventDefault();
+      openSheet(sourceLink.getAttribute("data-log-open-source"));
+      return;
+    }
+    var opener = target.closest("[data-log-open]");
+    if (opener) {
+      event.preventDefault();
+      openSheet();
     }
   });
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && sheet.classList.contains("open")) {
+      closeSheet();
+    }
+  });
+
+  // A card link may point at /logs?source=... when JavaScript is unavailable.
+  // With JavaScript the sheet opens directly on that tab, which is the main
+  // interaction asked for by the panel design.
+  window.relaybotOpenLog = openSheet;
 })();
