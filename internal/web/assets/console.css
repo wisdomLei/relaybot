@@ -797,10 +797,9 @@ details.tool-invoke[open] > summary::before { content: "▾"; }
    caption on the baseline, so the list below reads as one unit. */
 .section-head {
   display: flex; align-items: baseline; justify-content: space-between;
-  gap: var(--space-3); flex-wrap: wrap; margin-top: var(--space-8);
+  gap: var(--space-3); flex-wrap: wrap; margin: var(--space-8) 0 var(--space-2);
 }
 .section-head .section-title { margin: 0; }
-.section-head + .hint { margin-top: calc(var(--space-2) * -1); }
 .section-note { color: var(--muted); font-size: var(--fs-xs); line-height: var(--lh-xs); }
 .scope-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 .scope-box {
