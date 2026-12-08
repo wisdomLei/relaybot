@@ -5,8 +5,6 @@ package pluginpkg
 
 import (
 	"archive/zip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,18 +18,24 @@ import (
 
 	"github.com/wisdomLei/relaybot/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/internal/pkgarchive"
 )
+
+// archiveLabel prefixes plugin package errors. Adapter packages use "adapter";
+// the shared archive primitives take the label as a parameter so both keep
+// their exact wording.
+const archiveLabel = "plugin"
 
 // Package limits. They bound what an administrator upload and what the panel
 // previews; a package over the limit is rejected before extraction. The values
 // live in internal/hostlimits so `relaybot limits --json` exports the same
-// numbers the installer enforces.
+// numbers the installer enforces; internal/pkgarchive is the shared carrier.
 const (
-	MaxPackageBytes = hostlimits.PackageMaxBytes
-	MaxFileBytes    = hostlimits.PackageFileMaxBytes
-	MaxTotalBytes   = hostlimits.PackageTotalMaxBytes
-	MaxEntries      = hostlimits.PackageMaxEntries
-	MaxManifestSize = hostlimits.PackageManifestMaxBytes
+	MaxPackageBytes = pkgarchive.MaxPackageBytes
+	MaxFileBytes    = pkgarchive.MaxFileBytes
+	MaxTotalBytes   = pkgarchive.MaxTotalBytes
+	MaxEntries      = pkgarchive.MaxEntries
+	MaxManifestSize = pkgarchive.MaxManifestSize
 )
 
 // Plugin runtimes. A process plugin is launched as a child executable; a
@@ -216,7 +220,7 @@ func PreviewPackage(zipPath string) (Preview, error) {
 	if err := json.Unmarshal(document.Manifest, &manifest); err != nil {
 		return Preview{}, err
 	}
-	hash, err := hashFile(zipPath)
+	hash, err := pkgarchive.HashFile(zipPath)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -246,7 +250,7 @@ func Install(zipPath, root string) (Package, error) {
 	if info.Size() > MaxPackageBytes {
 		return Package{}, fmt.Errorf("plugin package exceeds %d MiB", MaxPackageBytes>>20)
 	}
-	archiveHash, err := hashFile(zipPath)
+	archiveHash, err := pkgarchive.HashFile(zipPath)
 	if err != nil {
 		return Package{}, err
 	}
@@ -254,97 +258,29 @@ func Install(zipPath, root string) (Package, error) {
 	if err != nil {
 		return Package{}, err
 	}
-	reader, err := zip.OpenReader(zipPath)
+	// plugin.json's entry is used as written: unlike adapter manifests, plugin
+	// packages are not normalised on read, and Extract does not rewrite it.
+	extracted, err := pkgarchive.Extract(zipPath, root, document.ID, document.Version,
+		pkgarchive.ExtractOptions{
+			Label:       archiveLabel,
+			Entry:       document.Entry,
+			PackageHash: archiveHash,
+		})
 	if err != nil {
-		return Package{}, err
-	}
-	defer reader.Close()
-	if len(reader.File) > MaxEntries {
-		return Package{}, fmt.Errorf("plugin package has more than %d entries", MaxEntries)
-	}
-	destRoot := filepath.Join(root, document.ID)
-	if err := os.MkdirAll(destRoot, 0o700); err != nil {
-		return Package{}, err
-	}
-	temp, err := os.MkdirTemp(destRoot, ".install-")
-	if err != nil {
-		return Package{}, err
-	}
-	defer func() { _ = os.RemoveAll(temp) }()
-
-	var total int64
-	foundEntry := false
-	for _, file := range reader.File {
-		name, err := safeArchivePath(file.Name)
-		if err != nil {
-			return Package{}, err
-		}
-		if name == "" {
-			continue
-		}
-		if file.FileInfo().IsDir() {
-			if err := os.MkdirAll(filepath.Join(temp, name), 0o700); err != nil {
-				return Package{}, err
-			}
-			continue
-		}
-		if file.Mode()&os.ModeSymlink != 0 {
-			return Package{}, fmt.Errorf("plugin package entry %q is a symlink", file.Name)
-		}
-		if file.UncompressedSize64 > MaxFileBytes {
-			return Package{}, fmt.Errorf("plugin package entry %q is too large", file.Name)
-		}
-		target := filepath.Join(temp, name)
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return Package{}, err
-		}
-		written, err := extractFile(file, target)
-		if err != nil {
-			return Package{}, err
-		}
-		// Count what was actually written so a lying central-directory size
-		// cannot hide a deflate expansion.
-		total += written
-		if total > MaxTotalBytes {
-			return Package{}, errors.New("plugin package expands beyond the size limit")
-		}
-		if name == document.Entry {
-			foundEntry = true
-		}
-	}
-	if !foundEntry {
-		return Package{}, fmt.Errorf("plugin entry %q is not in the package", document.Entry)
-	}
-	entryPath := filepath.Join(temp, document.Entry)
-	// The entry is launched as a child executable on Linux too. Zip writers on
-	// Windows usually omit the executable bit, so set it explicitly rather than
-	// trusting the archive mode. On Windows chmod is a no-op.
-	if err := os.Chmod(entryPath, 0o755); err != nil {
-		return Package{}, err
-	}
-	executableHash, err := hashFile(entryPath)
-	if err != nil {
-		return Package{}, err
-	}
-	dest := filepath.Join(destRoot, document.Version)
-	if err := os.RemoveAll(dest); err != nil {
-		return Package{}, err
-	}
-	if err := os.Rename(temp, dest); err != nil {
 		return Package{}, err
 	}
 	return Package{
 		ID:             document.ID,
 		Version:        document.Version,
 		DisplayName:    document.DisplayName,
-		Entry:          filepath.Join(dest, document.Entry),
+		Entry:          extracted.EntryPath,
 		Args:           document.Args,
 		Env:            document.Env,
 		Autostart:      document.Autostart,
 		Manifest:       document.Manifest,
-		PackageHash:    archiveHash,
-		ExecutableHash: executableHash,
-		Dir:            dest,
+		PackageHash:    extracted.PackageHash,
+		ExecutableHash: extracted.ExecutableHash,
+		Dir:            extracted.Dir,
 		Runtime:        document.Runtime,
 		Engine:         document.Engine,
 		Limits:         document.Limits,
@@ -354,7 +290,7 @@ func Install(zipPath, root string) (Package, error) {
 
 // PackageDir is the directory Install writes for one id/version.
 func PackageDir(root, id, version string) string {
-	return filepath.Join(root, id, version)
+	return pkgarchive.PackageDir(root, id, version)
 }
 
 // normalizeInstallManifest fills backward-compatible defaults. Older
@@ -492,72 +428,11 @@ func validateHostPart(host string) error {
 // safeArchivePath rejects absolute paths, parent traversal and Windows volume
 // syntax. It returns the cleaned slash-relative path.
 func safeArchivePath(name string) (string, error) {
-	name = strings.TrimSpace(strings.ReplaceAll(name, `\`, "/"))
-	if name == "" || name == "." {
-		return "", nil
-	}
-	if strings.HasPrefix(name, "/") || strings.Contains(name, ":") {
-		return "", fmt.Errorf("plugin package path %q is absolute", name)
-	}
-	cleaned := filepath.ToSlash(filepath.Clean(name))
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("plugin package path %q leaves the package", name)
-	}
-	return cleaned, nil
-}
-
-func extractFile(file *zip.File, target string) (int64, error) {
-	stream, err := file.Open()
-	if err != nil {
-		return 0, err
-	}
-	defer stream.Close()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	// Read one byte beyond the limit so a decompression expansion is detected,
-	// then require the actual length to match the declared one.
-	written, copyErr := io.Copy(out, io.LimitReader(stream, MaxFileBytes+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		return written, copyErr
-	}
-	if closeErr != nil {
-		return written, closeErr
-	}
-	if written > MaxFileBytes {
-		return written, fmt.Errorf("plugin package entry %q is too large", file.Name)
-	}
-	if uint64(written) != file.UncompressedSize64 {
-		return written, fmt.Errorf("plugin package entry %q declares %d bytes but expands to %d",
-			file.Name, file.UncompressedSize64, written)
-	}
-	return written, nil
-}
-
-func hashFile(path string) (string, error) {
-	stream, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer stream.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, stream); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return pkgarchive.SafeArchivePath(archiveLabel, name)
 }
 
 // VerifyExecutable compares the on-disk entry file with the hash recorded at
 // install time. The runner calls it before every start.
 func VerifyExecutable(path, expected string) error {
-	actual, err := hashFile(path)
-	if err != nil {
-		return err
-	}
-	if expected == "" || actual != expected {
-		return errors.New("plugin executable hash changed since install")
-	}
-	return nil
+	return pkgarchive.VerifyExecutable(archiveLabel, path, expected)
 }

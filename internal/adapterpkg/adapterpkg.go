@@ -6,8 +6,6 @@ package adapterpkg
 
 import (
 	"archive/zip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,17 +17,24 @@ import (
 	"strings"
 
 	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/pkgarchive"
 )
+
+// archiveLabel prefixes adapter package errors. Plugin packages use "plugin";
+// the shared archive primitives take the label as a parameter so both keep
+// their exact wording.
+const archiveLabel = "adapter"
 
 // Package limits match the plugin package limits. They bound what an
 // administrator uploads and what the panel previews; a package over the limit
-// is rejected before extraction.
+// is rejected before extraction. The values are defined once in
+// internal/pkgarchive (which sources them from internal/hostlimits).
 const (
-	MaxPackageBytes = 256 << 20
-	MaxFileBytes    = 64 << 20
-	MaxTotalBytes   = 512 << 20
-	MaxEntries      = 4096
-	MaxManifestSize = 256 << 10
+	MaxPackageBytes = pkgarchive.MaxPackageBytes
+	MaxFileBytes    = pkgarchive.MaxFileBytes
+	MaxTotalBytes   = pkgarchive.MaxTotalBytes
+	MaxEntries      = pkgarchive.MaxEntries
+	MaxManifestSize = pkgarchive.MaxManifestSize
 )
 
 // Package protocol and type. adapter.json must declare both exactly.
@@ -106,10 +111,10 @@ type installManifest struct {
 	// Autostart is a pointer so "omitted" can differ from an explicit false.
 	// Adapters default to autostart on: a host restart should resume message
 	// flow without anyone clicking start.
-	Autostart   *bool             `json:"autostart"`
-	Platform    Platform          `json:"platform"`
-	Manifest    json.RawMessage   `json:"manifest"`
-	Private     []string          `json:"private"`
+	Autostart *bool           `json:"autostart"`
+	Platform  Platform        `json:"platform"`
+	Manifest  json.RawMessage `json:"manifest"`
+	Private   []string        `json:"private"`
 }
 
 // autostart resolves the manifest's optional flag. An adapter that does not
@@ -203,7 +208,7 @@ func PreviewPackage(zipPath string) (Preview, error) {
 	for _, descriptor := range manifest.Channels {
 		channels = append(channels, ChannelPreview{ID: descriptor.ID, Name: descriptor.Name})
 	}
-	hash, err := hashFile(zipPath)
+	hash, err := pkgarchive.HashFile(zipPath)
 	if err != nil {
 		return Preview{}, err
 	}
@@ -228,7 +233,7 @@ func Install(zipPath, root string) (Package, error) {
 	if packageTooLarge(info.Size()) {
 		return Package{}, fmt.Errorf("adapter package exceeds %d MiB", MaxPackageBytes>>20)
 	}
-	archiveHash, err := hashFile(zipPath)
+	archiveHash, err := pkgarchive.HashFile(zipPath)
 	if err != nil {
 		return Package{}, err
 	}
@@ -239,114 +244,30 @@ func Install(zipPath, root string) (Package, error) {
 	if err := checkPlatform(document.Platform); err != nil {
 		return Package{}, err
 	}
-	reader, err := zip.OpenReader(zipPath)
+	// Entry and private were normalised and written back by normalizeManifest;
+	// Extract uses them as given and does not rewrite them again.
+	extracted, err := pkgarchive.Extract(zipPath, root, document.ID, document.Version,
+		pkgarchive.ExtractOptions{
+			Label:       archiveLabel,
+			Entry:       document.Entry,
+			Private:     document.Private,
+			PackageHash: archiveHash,
+		})
 	if err != nil {
-		return Package{}, err
-	}
-	defer reader.Close()
-	if len(reader.File) > MaxEntries {
-		return Package{}, fmt.Errorf("adapter package has more than %d entries", MaxEntries)
-	}
-	entry, err := safeArchivePath(document.Entry)
-	if err != nil {
-		return Package{}, err
-	}
-	destRoot := filepath.Join(root, document.ID)
-	if err := os.MkdirAll(destRoot, 0o700); err != nil {
-		return Package{}, err
-	}
-	temp, err := os.MkdirTemp(destRoot, ".install-")
-	if err != nil {
-		return Package{}, err
-	}
-	defer func() { _ = os.RemoveAll(temp) }()
-
-	seen := make(map[string]bool, len(document.Private)+1)
-	var total int64
-	foundEntry := false
-	for _, file := range reader.File {
-		name, err := safeArchivePath(file.Name)
-		if err != nil {
-			return Package{}, err
-		}
-		if name == "" {
-			continue
-		}
-		if file.FileInfo().IsDir() {
-			if err := os.MkdirAll(filepath.Join(temp, name), 0o700); err != nil {
-				return Package{}, err
-			}
-			continue
-		}
-		if file.Mode()&os.ModeSymlink != 0 {
-			return Package{}, fmt.Errorf("adapter package entry %q is a symlink", file.Name)
-		}
-		if entryTooLarge(file.UncompressedSize64) {
-			return Package{}, fmt.Errorf("adapter package entry %q is too large", file.Name)
-		}
-		target := filepath.Join(temp, name)
-		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-			return Package{}, err
-		}
-		written, err := extractFile(file, target)
-		if err != nil {
-			return Package{}, err
-		}
-		// Count the bytes actually written, not the central-directory value: a
-		// malformed header must not under-report a deflate expansion.
-		total += written
-		if totalTooLarge(total) {
-			return Package{}, errors.New("adapter package expands beyond the size limit")
-		}
-		seen[name] = true
-		if name == entry {
-			foundEntry = true
-		}
-	}
-	if !foundEntry {
-		return Package{}, fmt.Errorf("adapter entry %q is not in the package", document.Entry)
-	}
-	for _, private := range document.Private {
-		if !seen[private] {
-			return Package{}, fmt.Errorf("adapter private dependency %q is not in the package", private)
-		}
-	}
-	entryPath := filepath.Join(temp, entry)
-	// Zip files written on Windows often carry no executable bit. The entry and
-	// declared private binaries are executables by contract, so set the mode
-	// explicitly instead of trusting the archive metadata. On Windows chmod is a
-	// no-op.
-	if err := os.Chmod(entryPath, 0o755); err != nil {
-		return Package{}, err
-	}
-	for _, private := range document.Private {
-		if err := os.Chmod(filepath.Join(temp, private), 0o755); err != nil {
-			return Package{}, err
-		}
-	}
-	executableHash, err := hashFile(entryPath)
-	if err != nil {
-		return Package{}, err
-	}
-	dest := filepath.Join(destRoot, document.Version)
-	if err := os.RemoveAll(dest); err != nil {
-		return Package{}, err
-	}
-	if err := os.Rename(temp, dest); err != nil {
 		return Package{}, err
 	}
 	return Package{
 		ID:             document.ID,
 		Version:        document.Version,
 		DisplayName:    document.DisplayName,
-		Entry:          filepath.Join(dest, entry),
+		Entry:          extracted.EntryPath,
 		Args:           document.Args,
 		Env:            document.Env,
 		Autostart:      document.autostart(),
 		Manifest:       document.Manifest,
-		PackageHash:    archiveHash,
-		ExecutableHash: executableHash,
-		Dir:            dest,
+		PackageHash:    extracted.PackageHash,
+		ExecutableHash: extracted.ExecutableHash,
+		Dir:            extracted.Dir,
 		Platform:       document.Platform,
 		Private:        append([]string(nil), document.Private...),
 	}, nil
@@ -354,7 +275,7 @@ func Install(zipPath, root string) (Package, error) {
 
 // PackageDir is the directory Install writes for one id/version.
 func PackageDir(root, id, version string) string {
-	return filepath.Join(root, id, version)
+	return pkgarchive.PackageDir(root, id, version)
 }
 
 func normalizeManifest(document *installManifest) error {
@@ -489,82 +410,24 @@ func validateArchiveContents(files []*zip.File, entry string, private []string) 
 	return nil
 }
 
-func packageTooLarge(size int64) bool { return size > MaxPackageBytes }
+func packageTooLarge(size int64) bool { return pkgarchive.PackageTooLarge(size) }
 
-func entryTooLarge(size uint64) bool { return size > MaxFileBytes }
+func entryTooLarge(size uint64) bool { return pkgarchive.EntryTooLarge(size) }
 
-func totalTooLarge(size int64) bool { return size > MaxTotalBytes }
+func totalTooLarge(size int64) bool { return pkgarchive.TotalTooLarge(size) }
 
 // safeArchivePath rejects absolute paths, parent traversal and Windows volume
 // syntax. It returns the cleaned slash-relative path.
 func safeArchivePath(name string) (string, error) {
-	name = strings.TrimSpace(strings.ReplaceAll(name, `\`, "/"))
-	if name == "" || name == "." {
-		return "", nil
-	}
-	if strings.HasPrefix(name, "/") || strings.Contains(name, ":") {
-		return "", fmt.Errorf("adapter package path %q is absolute", name)
-	}
-	cleaned := filepath.ToSlash(filepath.Clean(name))
-	if cleaned == ".." || strings.HasPrefix(cleaned, "../") {
-		return "", fmt.Errorf("adapter package path %q leaves the package", name)
-	}
-	return cleaned, nil
+	return pkgarchive.SafeArchivePath(archiveLabel, name)
 }
 
 func extractFile(file *zip.File, target string) (int64, error) {
-	stream, err := file.Open()
-	if err != nil {
-		return 0, err
-	}
-	defer stream.Close()
-	out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return 0, err
-	}
-	// Read one byte beyond the limit so an expansion is detected and reported,
-	// then compare the actual stream length with the declared size. A truncated
-	// stream is an error, never a silently accepted short file.
-	written, copyErr := io.Copy(out, io.LimitReader(stream, MaxFileBytes+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		return written, copyErr
-	}
-	if closeErr != nil {
-		return written, closeErr
-	}
-	if written > MaxFileBytes {
-		return written, fmt.Errorf("adapter package entry %q is too large", file.Name)
-	}
-	if uint64(written) != file.UncompressedSize64 {
-		return written, fmt.Errorf("adapter package entry %q declares %d bytes but expands to %d",
-			file.Name, file.UncompressedSize64, written)
-	}
-	return written, nil
-}
-
-func hashFile(path string) (string, error) {
-	stream, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer stream.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, stream); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return pkgarchive.ExtractFile(archiveLabel, file, target)
 }
 
 // VerifyExecutable compares the on-disk entry file with the hash recorded at
 // install time. The host calls it before every start.
 func VerifyExecutable(path, expected string) error {
-	actual, err := hashFile(path)
-	if err != nil {
-		return err
-	}
-	if expected == "" || actual != expected {
-		return errors.New("adapter executable hash changed since install")
-	}
-	return nil
+	return pkgarchive.VerifyExecutable(archiveLabel, path, expected)
 }
