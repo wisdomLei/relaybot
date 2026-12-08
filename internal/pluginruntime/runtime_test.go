@@ -116,6 +116,11 @@ func newTestRuntime(t *testing.T) (*Runtime, *fakeSender, *channelstatus.Registr
 	status := channelstatus.New()
 	table := dispatch.NewTable()
 	runtime := New(st, table, hub, status, nil, nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// PluginRegistered starts the stored-settings push on its own goroutine.
+	// Wait for it before the store closes (cleanups run last-in, first-out), or
+	// the push's query can still be in flight while the temp directory is
+	// removed, which fails on Linux with "directory not empty".
+	t.Cleanup(runtime.WaitBackground)
 	return runtime, sender, status
 }
 

@@ -68,6 +68,12 @@ type Runtime struct {
 	// disappear after a shutdown frame. Tests shorten it.
 	shutdownWait time.Duration
 
+	// background tracks the work PluginRegistered starts off the registration
+	// path (the stored-settings push). Callers that close the database or
+	// remove the data directory wait on it with WaitBackground instead of
+	// racing a query from that goroutine.
+	background sync.WaitGroup
+
 	// installMu serialises package installation and process control. packages
 	// is the host package root; runner is the local supervisor client.
 	installMu       sync.Mutex
@@ -168,7 +174,9 @@ func (r *Runtime) PluginRegistered(session extserver.PluginSession) {
 	// runs in the background: registration is still writing the response, and
 	// the plugin cannot open its command stream until it has the session token.
 	if r.store != nil {
+		r.background.Add(1)
 		go func() {
+			defer r.background.Done()
 			configCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			if err := r.PushConfig(configCtx, id); err != nil {
@@ -176,6 +184,15 @@ func (r *Runtime) PluginRegistered(session extserver.PluginSession) {
 			}
 		}()
 	}
+}
+
+// WaitBackground waits for the background work PluginRegistered starts (the
+// stored-settings push) to finish. The runtime has no owning process to shut
+// down, so a caller that closes the database or removes a data directory waits
+// here first; otherwise the push can query a closed database while the
+// directory is being removed.
+func (r *Runtime) WaitBackground() {
+	r.background.Wait()
 }
 
 // PushConfig sends the stored settings document to one online plugin session.

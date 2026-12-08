@@ -73,6 +73,10 @@ func newMediaFixture(t *testing.T) *mediaFixture {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	runtime := New(st, dispatch.NewTable(), hub, channelstatus.New(), blobs, signer, dir, logger)
+	// Registration starts the stored-settings push on the runtime's own
+	// goroutine; drain it before the store closes and the temp directory is
+	// removed (cleanups run last-in, first-out).
+	t.Cleanup(runtime.WaitBackground)
 	server, err := extserver.New(extserver.Config{
 		BootstrapToken:  "bootstrap",
 		Logger:          logger,

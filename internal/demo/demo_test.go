@@ -1,6 +1,9 @@
 package demo
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+)
 
 func TestDemoManifestsAreValid(t *testing.T) {
 	for _, spec := range demoAdapters() {
@@ -39,16 +42,41 @@ func TestDemoStatesAreVaried(t *testing.T) {
 	}
 }
 
+// TestSeedRejectsProductionDataDir pins the guard in front of Seed: production
+// data directories are refused, demo directories are not. The samples follow
+// the host OS because guardedProductionDir normalises with filepath.ToSlash,
+// which only rewrites the native separator; a Windows path is not a production
+// location for a Unix host.
 func TestSeedRejectsProductionDataDir(t *testing.T) {
-	for _, path := range []string{
-		`C:\relaybot\data`,
-		`C:\Program Files\relaybot\data`,
-	} {
+	var production, demo []string
+	if runtime.GOOS == "windows" {
+		production = []string{
+			`C:\relaybot\data`,
+			`C:\Program Files\relaybot\data`,
+		}
+		demo = []string{
+			`C:\Users\demo\rb-preview-18990`,
+			`D:\relaybot-demo\data`,
+		}
+	} else {
+		production = []string{
+			`/srv/relaybot/data`,
+			`/opt/relaybot/data`,
+			`/var/lib/relaybot/data`,
+		}
+		demo = []string{
+			`/home/demo/rb-preview-18990`,
+			`/srv/relaybot-demo/data`,
+		}
+	}
+	for _, path := range production {
 		if !guardedProductionDir(path) {
 			t.Fatalf("guardedProductionDir(%q) = false, want true", path)
 		}
 	}
-	if guardedProductionDir(`C:\Users\demo\rb-preview-18990`) {
-		t.Fatal("a demo preview directory must be allowed")
+	for _, path := range demo {
+		if guardedProductionDir(path) {
+			t.Fatalf("guardedProductionDir(%q) = true, a demo preview directory must be allowed", path)
+		}
 	}
 }
