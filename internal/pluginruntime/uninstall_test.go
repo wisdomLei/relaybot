@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 func TestUninstallPluginDataDispositions(t *testing.T) {

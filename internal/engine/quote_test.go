@@ -7,7 +7,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 type mapBlobStore struct {

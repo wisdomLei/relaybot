@@ -56,8 +56,8 @@ relaybot-plugins（独立进程）
   └── <plugin>/         插件：触发/观察者、工具、自己的派生数据
 ```
 
-依赖方向只有一个：适配器和插件依赖宿主的公开包
-`github.com/wisdomLei/relaybot/channel`、`github.com/wisdomLei/relaybot/channel/protocol`、`github.com/wisdomLei/relaybot/channel/extension`，
+依赖方向只有一个：适配器和插件依赖公开 SDK 包
+`github.com/wisdomLei/relaybot/sdk/channel`、`github.com/wisdomLei/relaybot/sdk/channel/protocol`、`github.com/wisdomLei/relaybot/sdk/channel/extension`，
 不 import 宿主的 `internal/...`。宿主不依赖适配器或插件仓库。
 
 宿主启动后没有任何内置渠道。适配器进程向宿主的 `/v1/register` 注册后
@@ -646,7 +646,7 @@ v1 只提供上表服务；未列出的能力不属于 v1。
 | 插件声明式设置表单（渲染、保存、`config` 下发） | 已实现 |
 | 设置 schema 的数组/嵌套对象 JSON 编辑 | 已实现 |
 | 统一登录入口的宿主侧（面板、命令、适配器应答） | 已实现 |
-| `channel/extension` 客户端的登录帧处理 | 已实现；微信适配器仍需实现 handler |
+| `sdk/channel/extension` 客户端的登录帧处理 | 已实现；微信适配器仍需实现 handler |
 | 工具 `inputSchema` 的运行时参数校验 | 已实现（`internal/jsonschema`） |
 | 跨渠道数据/发送范围 `scoped`/`all` 与审批 | 已实现 |
 | 历史消息的 mentions、replyTo、完整 quote | 已实现 |

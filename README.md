@@ -228,8 +228,9 @@ sh scripts/build.sh
 
 适配器和插件都以**独立进程**接入宿主，通过扩展协议注册，不需要把代码编译进宿主：
 
-- 适配器依赖宿主的公开包 `channel`、`channel/protocol`、`channel/extension`，
-  不得 import 宿主的 `internal/...`；出站命令经 SSE 接收，回执经 HTTP 返回。
+- 适配器依赖公开 SDK 的 `sdk/channel`、`sdk/channel/protocol`、`sdk/channel/extension`
+  （`github.com/wisdomLei/relaybot/sdk`），不得 import 宿主的 `internal/...`；出站命令
+  经 SSE 接收，回执经 HTTP 返回。
 - 插件按 `plugin.json` 打包，由 runner 安装和托管；可声明触发器、消息事件订阅、
   工具与宿主能力申请。插件契约见 [`docs/plugin-contract.md`](docs/plugin-contract.md)。
 - 扩展协议（注册清单、帧、错误映射、blob 上传/下载、登录帧）见
@@ -273,9 +274,11 @@ GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build ./...
 ```text
 relaybot/
   cmd/relaybot/                用户入口：桌面壳 / --mode=host / --mode=runner
-  channel/                     平台无关的统一模型、能力矩阵、blob 与扩展协议类型
-  channel/protocol/            扩展协议清单、帧与错误映射
-  channel/extension/           适配器侧的扩展协议客户端
+  sdk/                         公开 SDK（嵌套 module：github.com/wisdomLei/relaybot/sdk）
+    go.mod                     SDK module 定义，不依赖宿主任何包
+    channel/                   平台无关的统一模型、能力矩阵、blob 与扩展协议类型
+    channel/protocol/          扩展协议清单、帧与错误映射
+    channel/extension/         适配器侧的扩展协议客户端
   internal/
     adapterpkg/                适配器包校验与解包（不执行）
     adapterruntime/            已安装适配器的宿主侧生命周期

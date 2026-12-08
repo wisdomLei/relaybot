@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/extserver"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 	"github.com/wisdomLei/relaybot/internal/store"

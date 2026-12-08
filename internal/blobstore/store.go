@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 var (

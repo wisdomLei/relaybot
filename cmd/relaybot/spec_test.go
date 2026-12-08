@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 func TestWriteSpecJSON(t *testing.T) {

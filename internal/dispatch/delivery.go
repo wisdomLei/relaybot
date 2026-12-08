@@ -3,7 +3,7 @@ package dispatch
 import (
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // DeliveryKind is the path a message takes to a plugin. A plugin that declares

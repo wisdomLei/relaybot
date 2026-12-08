@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wisdomLei/relaybot/channel"
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // fakeToolInvoker stands in for the runtime. known/online and the canned error

@@ -1,7 +1,7 @@
 # RelayBot 扩展协议（v1）
 
 > 状态：宿主服务端与扩展客户端骨架已实现。`internal/extserver` 提供注册、
-> SSE 命令流、事件/结果/心跳和 blob 中转；`channel/extension` 提供扩展侧
+> SSE 命令流、事件/结果/心跳和 blob 中转；`sdk/channel/extension` 提供扩展侧
 > 客户端。协议仍处于 v1 冻结前阶段，字段变更按本文的版本规则处理。
 >
 > 目标是把适配器和插件从宿主仓库里解耦出去：第三方在自己的仓库里实现、

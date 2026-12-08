@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 func TestCapabilitiesVoiceDeliveryRoundTrip(t *testing.T) {
