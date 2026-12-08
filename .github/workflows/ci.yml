@@ -8,6 +8,35 @@ permissions:
   contents: read
 
 jobs:
+  # ubuntu 单独成 job，是为了让 `smoke host` 只等它，不被 macOS/Windows 排队连带。
+  # needs 只能指向整个 job，无法只等 matrix 的某一项，所以把 ubuntu 从 matrix 拆出来。
+  # 与 build-vet-test 合起来仍产出三个同名 required check。
+  build-ubuntu:
+    name: build/vet/test (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # 只在当前仓库的 go.mod/go.sum 上构建；CI 检出里没有上层 go.work，
+      # 显式关闭可避免开发者误提交 workspace 配置后行为漂移。
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -count=1
+
   build-vet-test:
     name: build/vet/test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -16,7 +45,6 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
           - windows-latest
           - macos-latest
     env:
@@ -43,7 +71,8 @@ jobs:
 
   smoke-host:
     name: smoke host
-    needs: build-vet-test
+    # 冒烟只等 ubuntu 构建；macOS/Windows 排队或取消不会连带跳过冒烟。
+    needs: build-ubuntu
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
