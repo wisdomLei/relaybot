@@ -20,6 +20,7 @@ import (
 	"relaybot/internal/dispatch"
 	"relaybot/internal/domain"
 	"relaybot/internal/process"
+	"relaybot/internal/quoteref"
 	"relaybot/internal/store"
 )
 
@@ -647,6 +648,11 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 	if incoming.Quote != nil {
 		quote := *incoming.Quote
 		quote.Segments = e.promoteSegments(ctx, quote.Segments)
+		// Some adapters (WeChat replies, for example) only receive an encrypted
+		// CDN reference for quoted media and send the quote as text. The original
+		// message is usually already stored with a permanent blob, so persist the
+		// blob reference in QuoteJSON instead of leaving plugins with no media.
+		quote.Segments = e.backfillQuoteMedia(ctx, incoming.ChannelID, &quote)
 		incoming.Quote = &quote
 	}
 	isSelf := account.ID != "" && incoming.wireSenderID() == account.ID
@@ -716,6 +722,21 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		return ingested, false, e.store.MarkIgnored(ctx, id, "empty")
 	}
 	return ingested, true, nil
+}
+
+// backfillQuoteMedia completes a quote that carries no media with the blob
+// segments of the stored message it refers to. It is best-effort: a lookup
+// failure or a missing original leaves the adapter's text fallback untouched.
+func (e *Engine) backfillQuoteMedia(ctx context.Context, channelID channel.ChannelID, quote *channel.Quote) []channel.Segment {
+	segments, err := quoteref.Resolve(ctx, e.store.MessageByExternalID, string(channelID), quote, nil)
+	if err != nil {
+		e.logger.Debug("resolve quoted media", "error", err)
+		if quote == nil {
+			return nil
+		}
+		return quote.Segments
+	}
+	return segments
 }
 
 func encodeSegments(segments []channel.Segment) string {

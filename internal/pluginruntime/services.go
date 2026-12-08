@@ -14,6 +14,7 @@ import (
 	"relaybot/internal/channelstatus"
 	"relaybot/internal/domain"
 	"relaybot/internal/extserver"
+	"relaybot/internal/quoteref"
 )
 
 // hostServices is the complete v1 whitelist. Anything else is unsupported, not
@@ -406,7 +407,21 @@ func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession
 	if message.QuoteJSON != "" {
 		var quote channel.Quote
 		if err := json.Unmarshal([]byte(message.QuoteJSON), &quote); err == nil {
-			for _, segment := range quote.Segments {
+			// Rows written before the host backfilled quote media only carry the
+			// adapter's text preview, but the original message is usually stored
+			// with a permanent blob. Complete the quote from that row so existing
+			// replies become readable without waiting for the adapter to resend
+			// them. Only a message in the authorized conversation may supply the
+			// media: a quote reference must never sign a foreign conversation's
+			// blob.
+			segments, resolveErr := quoteref.Resolve(ctx, r.store.MessageByExternalID,
+				message.ChannelID, &quote, func(source domain.Message) bool {
+					return source.ConversationID == message.ConversationID
+				})
+			if resolveErr != nil {
+				segments = quote.Segments
+			}
+			for _, segment := range segments {
 				appendBlob(segment)
 			}
 		}

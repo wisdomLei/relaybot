@@ -423,6 +423,42 @@ func (s *Store) MessageByID(ctx context.Context, id int64, channelID string) (do
 	return item, err == nil, err
 }
 
+// MessageByExternalID loads one message by the adapter's platform id inside a
+// channel. Quote references carry that id, so this is how the host finds the
+// stored original message a reply points at (for example to backfill a quote's
+// media). Identity is unique per channel, but LIMIT 1 keeps the lookup stable
+// even on a database written before the unique index existed.
+func (s *Store) MessageByExternalID(ctx context.Context, channelID, externalID string) (domain.Message, bool, error) {
+	externalID = strings.TrimSpace(externalID)
+	if externalID == "" {
+		return domain.Message{}, false, nil
+	}
+	var item domain.Message
+	row := s.db.QueryRowContext(ctx, `
+		SELECT m.id, m.channel_id, m.external_id, m.event_id, m.conversation_id, m.chat_type, m.room_id,
+		       m.sender_id,
+		       COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''),
+		                NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), ''),
+		       m.direction, m.kind, m.message_type, m.body, m.ai_text, m.segments_json,
+		       m.passthrough_json, m.mentions_json, m.quote_json, m.restore_data, m.reply_to_id, m.timestamp,
+		       m.mentioned, m.quoted_bot, m.quote_sender, m.quote_text, m.triggered_plugin,
+		       m.recalled, m.recalled_at, m.recalled_by, m.recall_reason,
+		       m.send_result, m.ignored, m.ignore_reason, m.created_at,
+		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
+		                NULLIF(gc.display_name,''), '') AS conversation_name
+		FROM messages m
+		LEFT JOIN contacts c ON c.username = m.sender_id
+		LEFT JOIN room_members rm ON rm.room_id = m.room_id AND rm.username = m.sender_id
+		LEFT JOIN conversations conv ON conv.id = m.conversation_id
+		LEFT JOIN contacts gc ON gc.username = m.conversation_id
+		WHERE m.channel_id=? AND m.external_id=? LIMIT 1`, channelID, externalID)
+	item, err := scanMessage(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return item, false, nil
+	}
+	return item, err == nil, err
+}
+
 func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilter, writer io.Writer) error {
 	where, args := messageWhere(filter)
 	rows, err := s.db.QueryContext(ctx, `

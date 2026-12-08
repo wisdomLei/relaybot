@@ -356,6 +356,165 @@ func TestMediaReadPlainTextQuoteAddsNoBlob(t *testing.T) {
 	}
 }
 
+// Stored rows written before quote backfill only carry the adapter's text
+// preview (WeChat replies expose just an encrypted CDN reference), but the
+// original message has a permanent blob. media.read must resolve the quote's
+// Ref back to that row and issue a signed download URL, so existing trigger
+// rows (76680/76666 here modelled as 76680) become readable without a resend.
+func TestMediaReadBackfillsQuoteMediaFromStoredOriginal(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	blob, err := f.blobs.Put(ctx, []byte("quote-image-backfill"), channel.BlobMeta{MIME: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalSegments, err := json.Marshal([]channel.Segment{{
+		Type: channel.SegmentImage,
+		Media: &channel.Media{
+			Source: channel.MediaSourceBlob,
+			BlobID: blob.ID,
+			MIME:   "image/jpeg",
+			Size:   int64(len("quote-image-backfill")),
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := f.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "76661",
+		ConversationID: "conv-a",
+		SegmentsJSON:   string(originalSegments),
+		Timestamp:      time.Now(),
+	}); err != nil || !inserted {
+		t.Fatalf("save original: inserted=%v err=%v", inserted, err)
+	}
+	if err := f.store.SetPluginAccessMode(ctx, "historian", "whitelist"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.AddPluginAccessScope(ctx, "historian", "conv-a"); err != nil {
+		t.Fatal(err)
+	}
+
+	quoteJSON, err := json.Marshal(channel.Quote{
+		Ref:      channel.MessageRef{ChannelID: "wechat:default", ID: "wechat:default/76661"},
+		Sender:   channel.Actor{ChannelID: "wechat:default", ID: "wxid_author"},
+		Segments: []channel.Segment{{Type: channel.SegmentText, Text: "<msg><img aeskey=abc cdnmidimgurl=https://cdn.example/x /></msg>"}},
+		Text:     "图片",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID, inserted, err := f.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "76680",
+		ConversationID: "conv-a",
+		Body:           "这张图是什么",
+		QuoteJSON:      string(quoteJSON),
+		Timestamp:      time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("save trigger: inserted=%v err=%v", inserted, err)
+	}
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 1 || result.Blobs[0].BlobID != blob.ID {
+		t.Fatalf("blobs = %+v, want the backfilled quote blob", result.Blobs)
+	}
+	downloadURL := result.Blobs[0].DownloadURL
+	if downloadURL == "" {
+		t.Fatal("backfilled quote blob has no downloadUrl")
+	}
+	request, err := http.NewRequest(http.MethodGet, f.http.URL+downloadURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+f.session.Token)
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != "quote-image-backfill" {
+		t.Fatalf("download = %d %q", response.StatusCode, body)
+	}
+}
+
+// A quote reference must not be used to sign a blob from a conversation the
+// plugin was not granted, even when both rows share the channel.
+func TestMediaReadDoesNotBackfillQuoteMediaAcrossConversations(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	if err := f.store.SetPluginAccessMode(ctx, "historian", "whitelist"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.AddPluginAccessScope(ctx, "historian", "conv-a"); err != nil {
+		t.Fatal(err)
+	}
+	foreignBlob, err := f.blobs.Put(ctx, []byte("foreign-image"), channel.BlobMeta{MIME: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignSegments, err := json.Marshal([]channel.Segment{{
+		Type:  channel.SegmentImage,
+		Media: &channel.Media{Source: channel.MediaSourceBlob, BlobID: foreignBlob.ID},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := f.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "76662",
+		ConversationID: "conv-b",
+		SegmentsJSON:   string(foreignSegments),
+		Timestamp:      time.Now(),
+	}); err != nil || !inserted {
+		t.Fatalf("save foreign original: inserted=%v err=%v", inserted, err)
+	}
+	quoteJSON, err := json.Marshal(channel.Quote{
+		Ref:      channel.MessageRef{ChannelID: "wechat:default", ID: "wechat:default/76662"},
+		Segments: []channel.Segment{{Type: channel.SegmentText, Text: "来自别的会话"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID, inserted, err := f.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "76683",
+		ConversationID: "conv-a",
+		Body:           "这是什么",
+		QuoteJSON:      string(quoteJSON),
+		Timestamp:      time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("save trigger: inserted=%v err=%v", inserted, err)
+	}
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 0 {
+		t.Fatalf("blobs = %+v, cross-conversation media must not be signed", result.Blobs)
+	}
+}
+
 // saveQuoted persists one message whose own segment references ownBlobID and
 // whose quote carries either a blob segment (quoteBlobID non-empty) or plain
 // text.

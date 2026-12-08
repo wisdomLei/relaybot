@@ -431,3 +431,30 @@ func TestRoomMemberNamePrecedence(t *testing.T) {
 		}
 	}
 }
+
+func TestMessageByExternalIDIsChannelScoped(t *testing.T) {
+	ctx := context.Background()
+	st := testStore(t)
+	segments := `[{"Type":"image","Media":{"Source":"blob","BlobID":"blob_original"}}]`
+	id, inserted, err := st.SaveMessage(ctx, domain.Message{
+		ChannelID: "wechat:default", ExternalID: "76661", ConversationID: "room@chatroom",
+		SegmentsJSON: segments, Timestamp: time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("save: inserted=%v err=%v", inserted, err)
+	}
+
+	got, found, err := st.MessageByExternalID(ctx, "wechat:default", "76661")
+	if err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	if got.ID != id || got.SegmentsJSON != segments {
+		t.Fatalf("message = %+v", got)
+	}
+	if _, found, err := st.MessageByExternalID(ctx, "qq:default", "76661"); err != nil || found {
+		t.Fatalf("cross-channel lookup found=%v err=%v", found, err)
+	}
+	if _, found, err := st.MessageByExternalID(ctx, "wechat:default", "  "); err != nil || found {
+		t.Fatalf("empty id lookup found=%v err=%v", found, err)
+	}
+}
