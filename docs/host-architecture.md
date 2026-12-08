@@ -57,7 +57,7 @@ relaybot-plugins（独立进程）
 ```
 
 依赖方向只有一个：适配器和插件依赖宿主的公开包
-`relaybot/channel`、`relaybot/channel/protocol`、`relaybot/channel/extension`，
+`github.com/wisdomLei/relaybot/channel`、`github.com/wisdomLei/relaybot/channel/protocol`、`github.com/wisdomLei/relaybot/channel/extension`，
 不 import 宿主的 `internal/...`。宿主不依赖适配器或插件仓库。
 
 宿主启动后没有任何内置渠道。适配器进程向宿主的 `/v1/register` 注册后

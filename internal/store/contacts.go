@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 var ErrInvalidContactSelector = errors.New("invalid contact selector")

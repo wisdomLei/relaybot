@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // channelModeLabel describes the wake mode the engine applies to a channel.

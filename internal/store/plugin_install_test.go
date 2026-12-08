@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 func TestPluginInstallationRoundTripRuntimeMetadata(t *testing.T) {

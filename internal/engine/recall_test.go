@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
 )
 
 func recallEvent(target, operator string) channel.Event {

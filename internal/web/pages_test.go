@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
 )
 
 func authenticatedRequest(t *testing.T, target string) *http.Request {

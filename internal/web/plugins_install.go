@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"time"
 
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // PluginInstallView is one installed package. It exists even when the plugin

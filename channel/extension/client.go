@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 type Config struct {

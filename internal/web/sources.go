@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // ServiceView is one external page an adapter or plugin registered. The panel

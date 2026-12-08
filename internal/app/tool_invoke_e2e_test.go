@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/config"
-	"relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 )
 
 var csrfField = regexp.MustCompile(`name="csrf" value="([^"]+)"`)

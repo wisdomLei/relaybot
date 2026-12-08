@@ -12,8 +12,8 @@ import (
 
 	"github.com/dop251/goja"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 // jsEngine is the goja-backed script engine.

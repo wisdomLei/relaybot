@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 // LoginCommandTimeout bounds one login command round trip. A QR login answer

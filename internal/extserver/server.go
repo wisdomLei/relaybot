@@ -24,10 +24,10 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/blobsign"
-	"relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/blobsign"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
 )
 
 const (

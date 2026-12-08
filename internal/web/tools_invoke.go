@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // Admin tool invocation limits. The endpoint has its own timeout so a tool can

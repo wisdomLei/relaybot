@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // handleAdapters renders one card per live adapter process. Channel blocks

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
 )
 
 func TestWakeTriggerAndDeliveryView(t *testing.T) {

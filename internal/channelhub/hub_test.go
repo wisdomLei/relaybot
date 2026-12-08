@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 type fakeSender struct {

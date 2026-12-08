@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/blobsign"
+	"github.com/wisdomLei/relaybot/internal/blobsign"
 )
 
 func TestPluginBlobDownloadRequiresSignature(t *testing.T) {

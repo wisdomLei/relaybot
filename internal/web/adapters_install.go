@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // AdapterPlatformView is the OS/architecture an adapter package targets.

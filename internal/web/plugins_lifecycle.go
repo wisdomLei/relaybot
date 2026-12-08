@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // handlePluginUninstall removes a plugin's host state. The runtime stops a live

@@ -8,9 +8,9 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
 )
 
 // Session is one registered extension process. A session owns a command queue

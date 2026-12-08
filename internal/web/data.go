@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // dataPreset is one shortcut query on the data page. Clicking it fills the SQL

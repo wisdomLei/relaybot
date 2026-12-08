@@ -14,7 +14,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 const (

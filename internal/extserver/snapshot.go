@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 // ChannelInfo is the read-only view of one channel an adapter registered. It

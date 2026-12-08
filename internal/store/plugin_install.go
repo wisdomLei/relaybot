@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // PluginInstallation is one installed plugin package. It exists whether or not

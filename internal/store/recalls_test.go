@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 func TestMarkMessageRecalledKeepsContent(t *testing.T) {

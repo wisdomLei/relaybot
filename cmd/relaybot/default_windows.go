@@ -2,7 +2,7 @@
 
 package main
 
-import "relaybot/internal/desktop"
+import "github.com/wisdomLei/relaybot/internal/desktop"
 
 // runDefault is the Windows release entry: a tray shell that supervises the
 // host and runner as child processes of this same executable.

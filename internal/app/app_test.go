@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/config"
 )
 
 func TestRunHostRuntimeInfoAndShutdown(t *testing.T) {

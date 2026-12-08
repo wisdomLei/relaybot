@@ -10,9 +10,9 @@ import (
 	"strconv"
 	"strings"
 
-	"relaybot/internal/hostlimits"
-	"relaybot/internal/jsonschema"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/internal/jsonschema"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // settingsMaxBytes caps one plugin's stored settings document. Nested forms

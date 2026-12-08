@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"relaybot/internal/process"
+	"github.com/wisdomLei/relaybot/internal/process"
 )
 
 // TestPluginHelperProcess is re-executed as a stand-in adapter. With role

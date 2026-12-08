@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // loadPluginCapabilities fills the "宿主服务" block of every plugin card from

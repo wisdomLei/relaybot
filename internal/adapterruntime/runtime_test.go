@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/extserver"
-	"relaybot/internal/pluginrunner"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 type runnerStub struct {

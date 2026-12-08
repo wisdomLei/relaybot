@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 func TestScriptErrorCodeMapping(t *testing.T) {

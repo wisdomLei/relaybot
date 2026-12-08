@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // StartRequest is one plugin start. The host fills the registration token and

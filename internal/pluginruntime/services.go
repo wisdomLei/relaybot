@@ -9,12 +9,12 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/domain"
-	"relaybot/internal/extserver"
-	"relaybot/internal/quoteref"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/quoteref"
 )
 
 // hostServices is the complete v1 whitelist. Anything else is unsupported, not

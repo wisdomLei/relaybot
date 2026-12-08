@@ -16,7 +16,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"relaybot/internal/process"
+	"github.com/wisdomLei/relaybot/internal/process"
 )
 
 const (

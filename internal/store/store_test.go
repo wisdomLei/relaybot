@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 func testStore(t *testing.T) *Store {

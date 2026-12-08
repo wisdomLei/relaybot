@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"sort"
 
-	"relaybot/channel"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request, session store.AdminSession) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // LoginResult is the host-side answer to one login command. It mirrors what the

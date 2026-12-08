@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 func pluginManifest(id, trigger string) protocol.Manifest {

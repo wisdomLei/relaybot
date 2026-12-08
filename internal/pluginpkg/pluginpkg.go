@@ -18,8 +18,8 @@ import (
 	"strconv"
 	"strings"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/hostlimits"
 )
 
 // Package limits. They bound what an administrator upload and what the panel

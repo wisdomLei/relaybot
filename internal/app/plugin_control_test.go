@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/pluginruntime"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginruntime"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 func writeScriptPreviewPackage(t *testing.T, dir string) string {

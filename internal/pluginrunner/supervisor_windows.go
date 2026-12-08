@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/internal/process"
+	"github.com/wisdomLei/relaybot/internal/process"
 )
 
 // terminateChildTrees reports that this platform has a Job Object and a

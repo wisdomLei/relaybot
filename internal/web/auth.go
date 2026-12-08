@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/security"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/security"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 func (s *Server) ensureSetupToken() error {

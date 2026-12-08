@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/extension"
-	"relaybot/channel/protocol"
-	"relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/extension"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
 )
 
 type recordingSink struct {

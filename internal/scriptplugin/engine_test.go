@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 type hostCall struct {

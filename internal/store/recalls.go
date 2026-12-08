@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 // RecallOutcome reports what MarkMessageRecalled did. Pending is true when the

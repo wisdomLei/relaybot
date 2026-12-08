@@ -9,8 +9,8 @@ import (
 	"regexp"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/extserver"
 )
 
 // Uninstall data dispositions. Uninstall never touches messages, conversations,

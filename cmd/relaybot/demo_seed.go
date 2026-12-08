@@ -5,7 +5,7 @@ import (
 	"flag"
 	"fmt"
 
-	"relaybot/internal/demo"
+	"github.com/wisdomLei/relaybot/internal/demo"
 )
 
 // runDemoSeed implements the demo-only "demo-seed" subcommand. It fills an

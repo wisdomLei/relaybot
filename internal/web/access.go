@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 type accessChannelRow struct {

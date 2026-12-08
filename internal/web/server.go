@@ -20,12 +20,12 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/config"
-	"relaybot/internal/domain"
-	"relaybot/internal/security"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/security"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 //go:embed templates/*.html
@@ -42,7 +42,7 @@ const (
 )
 
 // panelVersion is set at release build time with
-// -X relaybot/internal/web.panelVersion=<version>.
+// -X github.com/wisdomLei/relaybot/internal/web.panelVersion=<version>.
 var panelVersion = "0.1.0"
 
 // AdapterPage is an adapter-owned admin page. The panel only authenticates it

@@ -2,8 +2,8 @@ package web
 
 import (
 	"net/http"
-	"relaybot/internal/domain"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/store"
 	"strconv"
 	"strings"
 	"time"

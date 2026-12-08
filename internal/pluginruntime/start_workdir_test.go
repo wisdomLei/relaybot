@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 )
 
 // probeSource is compiled into a small child executable for the end-to-end

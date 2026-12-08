@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 // maxPassthroughBytes bounds platform-specific payloads. The host never parses

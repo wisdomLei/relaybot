@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // The first-run setup page carries the token the host generated so the browser

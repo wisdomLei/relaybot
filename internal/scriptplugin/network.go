@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/internal/hostlimits"
 )
 
 // fetchRequest is the ctx.http.fetch argument.

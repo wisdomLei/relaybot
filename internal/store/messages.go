@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 func (s *Store) SaveMessage(ctx context.Context, message domain.Message) (int64, bool, error) {

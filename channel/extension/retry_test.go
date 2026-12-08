@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 // newEventSession points a Session at a test server; only the fields

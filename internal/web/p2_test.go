@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/blobstore"
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/blobstore"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 // newMediaServer returns a test server with a real blobstore, plus the media

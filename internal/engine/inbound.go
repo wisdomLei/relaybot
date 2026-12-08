@@ -4,8 +4,8 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
 )
 
 // Inbound is the engine's platform-independent message envelope. Everything

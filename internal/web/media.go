@@ -12,8 +12,8 @@ import (
 	"strconv"
 	"strings"
 
-	"relaybot/channel"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // MediaStore is the read side of the host media directory the panel needs. The

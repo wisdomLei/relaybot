@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"relaybot/internal/security"
+	"github.com/wisdomLei/relaybot/internal/security"
 )
 
 // EnsureBootstrapToken reads the registration token from path, creating it with

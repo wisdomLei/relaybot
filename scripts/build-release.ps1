@@ -30,7 +30,7 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
         # 发行包只按本仓库 go.mod/go.sum 解析依赖；忽略上层 go.work 里
         # 联调用的版本覆盖，保证同一提交构建结果可复现，也与许可清单一致。
         $env:GOWORK = "off"
-        $ldflags = "-s -w -X relaybot/internal/web.panelVersion=$Version"
+        $ldflags = "-s -w -X github.com/wisdomLei/relaybot/internal/web.panelVersion=$Version"
         if ($WindowsGui) {
             $ldflags = "$ldflags -H windowsgui"
         }

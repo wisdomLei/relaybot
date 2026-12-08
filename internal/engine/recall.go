@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/dispatch"
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 const (

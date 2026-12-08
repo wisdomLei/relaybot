@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // fakePluginController records the paths the web layer hands it. The web tests

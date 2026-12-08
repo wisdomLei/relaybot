@@ -13,15 +13,15 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/channelhub"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/config"
-	"relaybot/internal/dispatch"
-	"relaybot/internal/domain"
-	"relaybot/internal/process"
-	"relaybot/internal/quoteref"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/process"
+	"github.com/wisdomLei/relaybot/internal/quoteref"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // AccountProvider is the adapter surface the engine needs: the logged-in bot

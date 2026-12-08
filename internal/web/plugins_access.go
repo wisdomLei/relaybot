@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // handlePluginAccessMode switches a plugin between whitelist and blacklist.

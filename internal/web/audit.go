@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"strings"
 
-	"relaybot/internal/domain"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 const auditPageLimit = 200

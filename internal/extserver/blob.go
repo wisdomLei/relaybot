@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 // BlobStore is the staging store extensions use through the session endpoints.

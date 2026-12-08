@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 // The WeChat adapter only receives an encrypted CDN reference for a quoted

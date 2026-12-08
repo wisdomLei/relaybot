@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
-	"relaybot/channel"
-	"relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
 )
 
 // HandleBotCommand runs one owner /bot command. The engine has already checked

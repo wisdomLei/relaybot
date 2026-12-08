@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/config"
 )
 
 // Per-conversation event ordering.

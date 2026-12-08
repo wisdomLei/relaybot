@@ -14,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	"relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 )
 
 // ErrInvalidConfig marks a runner startup problem that should exit with a

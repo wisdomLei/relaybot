@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/config"
-	"relaybot/internal/security"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/security"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 const testSessionToken = "relaybot-test-session-token"

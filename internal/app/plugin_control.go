@@ -4,10 +4,10 @@ import (
 	"context"
 	"time"
 
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/pluginruntime"
-	"relaybot/internal/store"
-	"relaybot/internal/web"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginruntime"
+	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/web"
 )
 
 // pluginControl adapts the plugin runtime to the panel's lifecycle interface.

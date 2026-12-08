@@ -7,7 +7,7 @@ import (
 
 	"github.com/dop251/goja"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 // ScriptErrorCode is the stable set of codes exposed to scripts as err.code.

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 type fakeScript struct {

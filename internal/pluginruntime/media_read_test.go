@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/extension"
-	"relaybot/channel/protocol"
-	"relaybot/internal/blobsign"
-	"relaybot/internal/blobstore"
-	"relaybot/internal/channelhub"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/dispatch"
-	"relaybot/internal/domain"
-	"relaybot/internal/extserver"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/extension"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/blobsign"
+	"github.com/wisdomLei/relaybot/internal/blobstore"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 type mediaReadResponse struct {

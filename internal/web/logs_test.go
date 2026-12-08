@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"relaybot/internal/config"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 func writeLogFile(t *testing.T, dir string, lines []string) string {

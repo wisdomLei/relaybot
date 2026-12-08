@@ -6,7 +6,7 @@ import (
 	"errors"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 type Admin struct {

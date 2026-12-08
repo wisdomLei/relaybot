@@ -15,9 +15,9 @@ import (
 	"net/http"
 	"time"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/hostlimits"
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // ErrTimeout marks an invocation interrupted because it exceeded its limit.

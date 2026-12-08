@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/protocol"
-	"relaybot/internal/channelhub"
-	"relaybot/internal/channelstatus"
-	"relaybot/internal/dispatch"
-	"relaybot/internal/domain"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/internal/channelstatus"
+	"github.com/wisdomLei/relaybot/internal/dispatch"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 type fakeSender struct {

@@ -16,11 +16,11 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/adapterpkg"
-	"relaybot/internal/extserver"
-	"relaybot/internal/pluginrunner"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/adapterpkg"
+	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 const (

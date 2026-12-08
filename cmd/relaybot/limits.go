@@ -9,7 +9,7 @@ import (
 	"runtime/debug"
 	"text/tabwriter"
 
-	"relaybot/internal/hostlimits"
+	"github.com/wisdomLei/relaybot/internal/hostlimits"
 )
 
 // limitsDocument is the JSON shape of `relaybot limits --json`. It is the

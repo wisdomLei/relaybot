@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/adapterpkg"
-	"relaybot/internal/config"
-	"relaybot/internal/domain"
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/security"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/adapterpkg"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/security"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // SeedOptions describes one isolated demo data directory. Nothing in Seed

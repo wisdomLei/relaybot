@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 func TestQueryReadOnlyRejectsWritesAndMultipleStatements(t *testing.T) {

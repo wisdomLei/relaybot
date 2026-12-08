@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/pluginrunner"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/pluginrunner"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // startTokenTTL is short on purpose: the runner issues the token immediately

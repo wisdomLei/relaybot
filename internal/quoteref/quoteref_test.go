@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"testing"
 
-	"relaybot/channel"
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 func segmentsJSON(t *testing.T, segments []channel.Segment) string {

@@ -18,7 +18,7 @@ import (
 	"runtime"
 	"strings"
 
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 // Package limits match the plugin package limits. They bound what an

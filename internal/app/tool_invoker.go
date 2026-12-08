@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/pluginruntime"
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/pluginruntime"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 // adminToolInvoker adapts the plugin runtime to the panel's admin invoke

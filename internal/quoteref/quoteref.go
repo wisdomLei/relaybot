@@ -13,8 +13,8 @@ import (
 	"encoding/json"
 	"strings"
 
-	"relaybot/channel"
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 // MessageLookup loads one stored message by channel and its platform external

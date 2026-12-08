@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/store"
 )
 
 func TestUninstallFindsOfflineInstalledPlugin(t *testing.T) {

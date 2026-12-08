@@ -745,7 +745,7 @@ relaybot limits --json
   "entries": [
     { "id": "package.maxBytes", "value": 268435456, "unit": "bytes",
       "origin": "host", "stability": "stable",
-      "source": "relaybot/internal/hostlimits: PackageMaxBytes",
+      "source": "github.com/wisdomLei/relaybot/internal/hostlimits: PackageMaxBytes",
       "appliesTo": "plugin zip size at preview and install" }
   ]
 }

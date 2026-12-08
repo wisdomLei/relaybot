@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 func TestStorePutOpenPromoteAndDelete(t *testing.T) {

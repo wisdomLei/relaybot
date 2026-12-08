@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 func TestSetAndUnavailable(t *testing.T) {

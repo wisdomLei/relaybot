@@ -4,9 +4,9 @@ import (
 	"context"
 	"time"
 
-	"relaybot/internal/adapterruntime"
-	"relaybot/internal/store"
-	"relaybot/internal/web"
+	"github.com/wisdomLei/relaybot/internal/adapterruntime"
+	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/internal/web"
 )
 
 // adapterControl adapts the adapter runtime to the panel's lifecycle interface.

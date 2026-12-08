@@ -11,10 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/channel"
-	"relaybot/channel/extension"
-	"relaybot/channel/protocol"
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel/extension"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // Options is one script plugin start. Entry is the package source file;

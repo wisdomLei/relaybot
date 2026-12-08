@@ -17,9 +17,9 @@ import (
 	"os"
 	"strings"
 
-	"relaybot/internal/app"
-	"relaybot/internal/config"
-	"relaybot/internal/demo"
+	"github.com/wisdomLei/relaybot/internal/app"
+	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/demo"
 )
 
 func main() {

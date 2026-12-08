@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"relaybot/channel/protocol"
-	"relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 
 // specDocument is the JSON shape of `relaybot spec --json`: the identifier and

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"relaybot/internal/pluginpkg"
-	"relaybot/internal/scriptplugin"
+	"github.com/wisdomLei/relaybot/internal/pluginpkg"
+	"github.com/wisdomLei/relaybot/internal/scriptplugin"
 )
 
 const (

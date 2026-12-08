@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/channel/protocol"
 )
 
 func registerWithToken(t *testing.T, f *fixture, token string, manifest protocol.Manifest) int {

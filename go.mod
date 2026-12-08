@@ -1,4 +1,4 @@
-module relaybot
+module github.com/wisdomLei/relaybot
 
 go 1.27.3
 

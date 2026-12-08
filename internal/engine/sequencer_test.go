@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/channel"
+	"github.com/wisdomLei/relaybot/channel"
 )
 
 func sequenceEvent(id, conversation, sequence string) channel.Event {

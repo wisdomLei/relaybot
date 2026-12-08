@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/internal/domain"
 )
 
 // The panel's own scripts and markup, checked the way the browser QA found
