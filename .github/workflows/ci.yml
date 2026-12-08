@@ -139,3 +139,58 @@ jobs:
           go build ./...
           go vet ./...
           go test ./... -count=1
+
+  module-boundary:
+    name: module boundary
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # 两个模块各自只靠自己的 go.mod 解析依赖；关闭 workspace 才能验证
+      # 宿主不是靠上层 go.work 才构建得起来。
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # SDK 是宿主的下游模块，只能依赖宿主的公开契约，不能反向依赖宿主。
+      # 允许 relaybot/sdk 自身及其子包，其余 relaybot 包都算越界。
+      - name: Check SDK does not depend on host
+        working-directory: sdk
+        run: |
+          set -euo pipefail
+          deps=$(go list -deps ./...)
+          hits=$(printf '%s\n' "$deps" \
+            | grep -E '^github\.com/wisdomLei/relaybot(/|$)' \
+            | grep -Ev '^github\.com/wisdomLei/relaybot/sdk(/|$)' || true)
+          if [ -n "$hits" ]; then
+            echo "::error::sdk depends on host module github.com/wisdomLei/relaybot"
+            printf '%s\n' "$hits"
+            exit 1
+          fi
+          echo "sdk only depends on its own module; no host packages found"
+
+      # 宿主必须只靠 go.mod（require + replace ./sdk）构建，不依赖 go.work。
+      - name: Host builds from go.mod alone
+        run: |
+          set -euo pipefail
+          if [ -f go.work ]; then
+            echo "::error::go.work present in checkout"
+            exit 1
+          fi
+
+          resolved=$(go list -m -f '{{.Path}} {{if .Replace}}replace={{.Replace.Path}}{{end}}' github.com/wisdomLei/relaybot/sdk)
+          echo "$resolved"
+          case "$resolved" in
+            *"replace=./sdk"*|*"replace=/"*"/sdk"*) ;;
+            *)
+              echo "::error::sdk is not resolved from ./sdk: $resolved"
+              exit 1
+              ;;
+          esac
+
+          go build ./...
