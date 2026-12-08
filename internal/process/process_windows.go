@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -161,6 +163,117 @@ func KillExact(identity Identity) error {
 		return errors.New("process did not exit within five seconds")
 	}
 	return nil
+}
+
+// ProcessIDsByPath lists the live processes whose executable image is path.
+// The comparison is case-insensitive and ignores short/long path spelling
+// differences that Windows does not normalise. The caller's own process is
+// never included.
+func ProcessIDsByPath(path string) ([]int, error) {
+	target := strings.TrimSpace(path)
+	if target == "" {
+		return nil, errors.New("empty executable path")
+	}
+	target = filepath.Clean(target)
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot processes: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+
+	self := uint32(windows.GetCurrentProcessId())
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	if err := windows.Process32First(snapshot, &entry); err != nil {
+		return nil, fmt.Errorf("enumerate processes: %w", err)
+	}
+	var pids []int
+	for {
+		if entry.ProcessID != 0 && entry.ProcessID != self {
+			if identity, idErr := Identify(int(entry.ProcessID)); idErr == nil &&
+				strings.EqualFold(identity.Executable, target) {
+				pids = append(pids, int(entry.ProcessID))
+			}
+		}
+		if err := windows.Process32Next(snapshot, &entry); err != nil {
+			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				break
+			}
+			return nil, fmt.Errorf("enumerate processes: %w", err)
+		}
+	}
+	return pids, nil
+}
+
+// Processes returns an identity for every live process the caller can query.
+// Processes that have already exited or that cannot be queried are skipped.
+func Processes() ([]Identity, error) {
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, fmt.Errorf("snapshot processes: %w", err)
+	}
+	defer windows.CloseHandle(snapshot)
+
+	entry := windows.ProcessEntry32{Size: uint32(unsafe.Sizeof(windows.ProcessEntry32{}))}
+	if err := windows.Process32First(snapshot, &entry); err != nil {
+		return nil, fmt.Errorf("enumerate processes: %w", err)
+	}
+	var identities []Identity
+	for {
+		if entry.ProcessID != 0 {
+			if identity, idErr := Identify(int(entry.ProcessID)); idErr == nil {
+				identities = append(identities, identity)
+			}
+		}
+		if err := windows.Process32Next(snapshot, &entry); err != nil {
+			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				break
+			}
+			return nil, fmt.Errorf("enumerate processes: %w", err)
+		}
+	}
+	return identities, nil
+}
+
+// KillTree terminates pid together with every descendant. It is the fallback
+// used when a Job Object cannot be relied on: taskkill walks the live
+// parent/child relationship, so a plugin's own child processes (for example a
+// platform core) are removed too. A process that is already gone is a
+// success.
+func KillTree(pid int) error {
+	if pid <= 0 {
+		return nil
+	}
+	if !IsAlive(pid) {
+		return nil
+	}
+	cmd := exec.Command("taskkill", "/PID", strconv.Itoa(pid), "/T", "/F")
+	ConfigureHidden(cmd)
+	output, err := cmd.CombinedOutput()
+	if err != nil && IsAlive(pid) {
+		// taskkill is the only tree walk available; if it failed, at least
+		// terminate the process itself so the caller is not left with a live
+		// direct child. The final wait below reports whether even that worked.
+		if handle, openErr := windows.OpenProcess(
+			windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, uint32(pid)); openErr == nil {
+			_ = windows.TerminateProcess(handle, 1)
+			_ = windows.CloseHandle(handle)
+		}
+		if IsAlive(pid) {
+			message := strings.TrimSpace(string(output))
+			if message == "" {
+				message = err.Error()
+			}
+			return fmt.Errorf("kill process tree %d: %s", pid, message)
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !IsAlive(pid) {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return fmt.Errorf("process %d did not exit after taskkill", pid)
 }
 
 func ConfigureHidden(cmd *exec.Cmd) {

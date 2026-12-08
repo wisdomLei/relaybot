@@ -31,7 +31,7 @@ import (
 //go:embed templates/*.html
 var templateFS embed.FS
 
-//go:embed assets/*.js
+//go:embed assets/*.js assets/*.css
 var assetFS embed.FS
 
 const (
@@ -213,6 +213,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /plugins/{pluginId}/start", s.auth(s.handlePluginStart))
 	mux.HandleFunc("POST /plugins/{pluginId}/stop", s.auth(s.handlePluginStop))
 	mux.HandleFunc("POST /plugins/{pluginId}/restart", s.auth(s.handlePluginRestart))
+	mux.HandleFunc("POST /plugins/{pluginId}/autostart", s.auth(s.handlePluginAutostart))
 	mux.HandleFunc("GET /plugins/{pluginId}/logs", s.auth(s.handlePluginLogs))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes", s.auth(s.handlePluginAccessAdd))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes/delete", s.auth(s.handlePluginAccessDelete))
@@ -233,6 +234,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /favicon.svg", handleFavicon)
 	mux.HandleFunc("GET /favicon.ico", handleFavicon)
 	mux.HandleFunc("GET /assets/theme.js", handleThemeScript)
+	mux.HandleFunc("GET /assets/console.css", handleAssetStyle)
 	mux.HandleFunc("GET /assets/data.js", handleAssetScript("assets/data.js"))
 	mux.HandleFunc("GET /assets/logs.js", handleAssetScript("assets/logs.js"))
 	mux.HandleFunc("GET /assets/status-poll.js", handleAssetScript("assets/status-poll.js"))
@@ -244,7 +246,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /assets/messages.js", handleAssetScript("assets/messages.js"))
 	mux.HandleFunc("GET /assets/combo.js", handleAssetScript("assets/combo.js"))
 	mux.HandleFunc("GET /assets/install.js", handleAssetScript("assets/install.js"))
+	mux.HandleFunc("GET /assets/settle.js", handleAssetScript("assets/settle.js"))
 	mux.HandleFunc("GET /assets/adapters.js", handleAssetScript("assets/adapters.js"))
+	mux.HandleFunc("GET /assets/save.js", handleAssetScript("assets/save.js"))
 	for _, page := range s.adapterPages {
 		page := page
 		prefix := page.Path + "/"
@@ -265,6 +269,7 @@ func (s *Server) Handler() http.Handler {
 	adapterMux.Handle("POST /adapters/{adapterId}/start", s.auth(s.handleAdapterStart))
 	adapterMux.Handle("POST /adapters/{adapterId}/stop", s.auth(s.handleAdapterStop))
 	adapterMux.Handle("POST /adapters/{adapterId}/restart", s.auth(s.handleAdapterRestart))
+	adapterMux.Handle("POST /adapters/{adapterId}/autostart", s.auth(s.handleAdapterAutostart))
 	adapterMux.Handle("GET /adapters/{adapterId}/logs", s.auth(s.handleAdapterLogs))
 	adapterMux.Handle("POST /adapters/{adapterId}/uninstall", s.auth(s.handleAdapterUninstall))
 
@@ -321,6 +326,20 @@ func handleAssetScript(names ...string) http.HandlerFunc {
 		}
 		http.Error(w, "script unavailable", http.StatusInternalServerError)
 	}
+}
+
+// handleAssetStyle serves the console stylesheet. It is public because the
+// login and setup pages load it before a session exists, and it carries the
+// colour tokens the theme script reads.
+func handleAssetStyle(w http.ResponseWriter, _ *http.Request) {
+	data, err := assetFS.ReadFile("assets/console.css")
+	if err != nil {
+		http.Error(w, "stylesheet unavailable", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	_, _ = w.Write(data)
 }
 
 // handleThemeScript serves the light/dark switch. It is public because the
@@ -509,14 +528,27 @@ type pageData struct {
 	DataError           string
 	// DataPresets are the read-only shortcut queries rendered as buttons.
 	DataPresets []dataPreset
+	// LogSources/LogSource drive the unified log window's tabs and its initial
+	// selection (?source=).
+	LogSources []logSource
+	LogSource  string
 }
 
 func (s *Server) baseData(r *http.Request, session store.AdminSession, title string) pageData {
+	// The layout renders the log sheet on every authenticated page, so every
+	// page needs the tab list. An unknown ?source= falls back to the host tab.
+	sources := s.logSources(r.Context())
+	requested := strings.TrimSpace(r.URL.Query().Get("source"))
+	if !logSourceKnown(sources, requested) {
+		requested = "host"
+	}
 	return pageData{
 		Title: title, Actor: session.Actor, CSRF: session.CSRF, Nav: navKey(r.URL.Path),
 		Message: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("err"),
 		Version: panelVersion, AdapterPages: s.adapterPageViews(),
 		PendingCapabilityGroups: s.pendingCapabilityGroups(r.Context(), s.pluginViews()),
+		LogSources:               sources,
+		LogSource:                requested,
 	}
 }
 

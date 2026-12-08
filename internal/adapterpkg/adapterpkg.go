@@ -103,10 +103,23 @@ type installManifest struct {
 	Entry       string            `json:"entry"`
 	Args        []string          `json:"args"`
 	Env         map[string]string `json:"env"`
-	Autostart   bool              `json:"autostart"`
+	// Autostart is a pointer so "omitted" can differ from an explicit false.
+	// Adapters default to autostart on: a host restart should resume message
+	// flow without anyone clicking start.
+	Autostart   *bool             `json:"autostart"`
 	Platform    Platform          `json:"platform"`
 	Manifest    json.RawMessage   `json:"manifest"`
 	Private     []string          `json:"private"`
+}
+
+// autostart resolves the manifest's optional flag. An adapter that does not
+// mention it starts with the host: losing message flow on every restart is the
+// worse default for a channel bridge. A package may still opt out explicitly.
+func (m installManifest) autostart() bool {
+	if m.Autostart == nil {
+		return true
+	}
+	return *m.Autostart
 }
 
 // Inspect reads adapter.json from an uploaded zip without extracting anything.
@@ -196,7 +209,7 @@ func PreviewPackage(zipPath string) (Preview, error) {
 	}
 	return Preview{
 		ID: document.ID, Version: document.Version, DisplayName: document.DisplayName,
-		Entry: document.Entry, Args: document.Args, Autostart: document.Autostart,
+		Entry: document.Entry, Args: document.Args, Autostart: document.autostart(),
 		Platform: document.Platform, Protocol: document.Protocol,
 		ManifestProtocol: manifest.Protocol, Channels: channels,
 		PackageSize: info.Size(), PackageHash: hash,
@@ -329,7 +342,7 @@ func Install(zipPath, root string) (Package, error) {
 		Entry:          filepath.Join(dest, entry),
 		Args:           document.Args,
 		Env:            document.Env,
-		Autostart:      document.Autostart,
+		Autostart:      document.autostart(),
 		Manifest:       document.Manifest,
 		PackageHash:    archiveHash,
 		ExecutableHash: executableHash,

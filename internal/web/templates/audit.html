@@ -23,13 +23,13 @@
 </div>
 
 <div class="card flush">
-  <div class="table-wrap" style="border:0;border-radius:0;">
+  <div class="table-wrap flush-frame">
     <table>
       <thead><tr><th>时间</th><th>actor</th><th>action</th><th>subject</th><th>detail</th></tr></thead>
       <tbody>
       {{range .AuditEvents}}
       <tr>
-        <td class="muted mono" style="white-space:nowrap;">{{timefmt .Created}}</td>
+        <td class="muted mono nowrap">{{timefmt .Created}}</td>
         <td>{{.Actor}}</td>
         <td class="mono">{{.Action}}</td>
         <td class="mono">{{.Subject}}</td>

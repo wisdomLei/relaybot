@@ -5,10 +5,13 @@ package desktop
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"sync"
 
 	"golang.org/x/sys/windows"
+
+	"relaybot/internal/process"
 )
 
 var (
@@ -17,6 +20,86 @@ var (
 	consoleHandlerMu       sync.Mutex
 	consoleHandlerCallback uintptr
 )
+
+// childGroup owns the Job Object that collects the shell's children (host and
+// runner). KILL_ON_JOB_CLOSE means the runner - and everything the runner
+// started, including an adapter's platform core - dies with the shell, even
+// when the shell is terminated without running its shutdown path.
+type childGroup struct {
+	logger *slog.Logger
+	job    *process.Job
+	once   sync.Once
+}
+
+func newChildGroup(logger *slog.Logger) *childGroup {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	group := &childGroup{logger: logger}
+	job, err := process.NewJob(0)
+	if err != nil {
+		// Without a job the shell still force-kills the runner's tree through
+		// taskkill; a hard shell exit would lose that fallback, so log loudly.
+		logger.Error("create shell job object; relying on taskkill fallback", "error", err)
+		return group
+	}
+	group.job = job
+	return group
+}
+
+// prepareChild marks the child to start suspended when a job is available, so
+// the process cannot spawn children before it is assigned to the job.
+func (g *childGroup) prepareChild(cmd *exec.Cmd, newProcessGroup bool) {
+	if g != nil && g.job != nil {
+		process.ConfigureSuspendedHidden(cmd)
+		if newProcessGroup {
+			cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP
+		}
+		return
+	}
+	configureChild(cmd, newProcessGroup)
+}
+
+// attachChild assigns a freshly started child to the job and resumes it.
+func (g *childGroup) attachChild(cmd *exec.Cmd) error {
+	if g == nil || g.job == nil || cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	pid := cmd.Process.Pid
+	if err := g.job.Assign(pid); err != nil {
+		// Nested job assignment can be refused by unusual launchers. The child
+		// is suspended and must run regardless; fall back to the taskkill tree
+		// kill for cleanup instead of failing host/runner startup.
+		g.logger.Warn("assign child to job; falling back to taskkill", "pid", pid, "error", err)
+	}
+	if err := process.ResumeThreads(pid); err != nil {
+		return fmt.Errorf("resume child %d: %w", pid, err)
+	}
+	return nil
+}
+
+func (g *childGroup) close() {
+	if g == nil {
+		return
+	}
+	g.once.Do(func() {
+		if g.job == nil {
+			return
+		}
+		if err := g.job.Close(); err != nil {
+			g.logger.Warn("close shell job object", "error", err)
+		}
+	})
+}
+
+// killChildTree force-kills a child and every process it started. It is the
+// fallback when the Job Object is unavailable or a child broke away from it.
+func killChildTree(cmd *exec.Cmd) error {
+	if cmd == nil || cmd.Process == nil {
+		return nil
+	}
+	return process.KillTree(cmd.Process.Pid)
+}
 
 // configureChild starts the child without a visible console window. Children
 // that should receive a CTRL_BREAK are also placed in their own process group.
@@ -42,16 +125,6 @@ func interruptChildProcess(cmd *exec.Cmd) error {
 		return errors.New("process is not running")
 	}
 	return windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid))
-}
-
-func killChildProcess(cmd *exec.Cmd) error {
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, windows.ERROR_ACCESS_DENIED) {
-		return err
-	}
-	return nil
 }
 
 // openURLDefault opens a URL with the user's default browser.

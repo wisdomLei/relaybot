@@ -118,6 +118,9 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	}
 	env := make(map[string]string, len(item.Env)+3)
 	for key, value := range item.Env {
+		if strings.EqualFold(key, pluginrunner.GuardEnvKey) {
+			continue
+		}
 		env[key] = value
 	}
 	token := ""
@@ -128,11 +131,24 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 		}
 	}
 	// These keys are host-owned: a package cannot point its process at another
-	// host or reuse a stale credential.
+	// host, reuse a stale credential, or choose its own storage location.
 	env["RELAYBOT_HOST_URL"] = r.hostURL
 	env["RELAYBOT_PLUGIN_ID"] = pluginID
+	env["RELAYBOT_PLUGIN_DATA_DIR"] = pluginrunner.PluginDataDir(r.data, pluginID)
 	if token != "" {
 		env["RELAYBOT_BOOTSTRAP_TOKEN"] = token
+	}
+	var guard *pluginrunner.GuardSpec
+	if runtimeName == pluginpkg.RuntimeProcess {
+		// A process plugin is single-instance per id: kill an executable left
+		// behind by an earlier host/runner generation before launching, and
+		// refuse to start when a declared fixed port is still taken.
+		guard = &pluginrunner.GuardSpec{
+			Paths: []string{item.Entry},
+			Root:  filepath.Join(r.packages, pluginID),
+			Names: []string{filepath.Base(item.Entry)},
+			Ports: pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]),
+		}
 	}
 	_, err = r.runner.Start(ctx, pluginrunner.StartRequest{
 		PluginID: pluginID, Entry: item.Entry, Args: item.Args, Env: env,
@@ -145,6 +161,7 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 		// The runner registers the approved installer manifest unchanged so the
 		// host sees exactly the same plugin session as a native plugin.
 		Manifest: append([]byte(nil), item.Manifest...),
+		Guard:    guard,
 	})
 	return err
 }
@@ -179,6 +196,20 @@ func (r *Runtime) RestartInstalled(ctx context.Context, pluginID string) error {
 		return err
 	}
 	return r.StartInstalled(ctx, pluginID)
+}
+
+// SetAutostart records whether the runner should launch this plugin when the
+// host starts. Only an installed package has the flag.
+func (r *Runtime) SetAutostart(ctx context.Context, pluginID string, autostart bool) error {
+	if r.store == nil {
+		return fmt.Errorf("%w: plugin installation store is not configured", channel.ErrUnavailable)
+	}
+	if _, found, err := r.store.PluginInstallation(ctx, pluginID); err != nil {
+		return err
+	} else if !found {
+		return fmt.Errorf("%w: plugin %q is not installed", channel.ErrNotFound, pluginID)
+	}
+	return r.store.SetPluginAutostart(ctx, pluginID, autostart)
 }
 
 func (r *Runtime) InstalledStatus(ctx context.Context, pluginID string) (pluginrunner.Status, error) {

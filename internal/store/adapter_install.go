@@ -113,3 +113,13 @@ func (s *Store) DeleteAdapterInstallation(ctx context.Context, adapterID string)
 	_, err := s.db.ExecContext(ctx, `DELETE FROM adapter_installations WHERE adapter_id=?`, adapterID)
 	return err
 }
+
+// SetAdapterAutostart updates only the autostart flag of an installed adapter.
+// The panel's switch is the only writer; the package manifest seeds the value
+// at install time.
+func (s *Store) SetAdapterAutostart(ctx context.Context, adapterID string, autostart bool) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE adapter_installations SET autostart=? WHERE adapter_id=?`,
+		boolInt(autostart), adapterID)
+	return err
+}

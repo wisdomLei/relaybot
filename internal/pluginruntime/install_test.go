@@ -128,6 +128,12 @@ func TestInstallStartStopWithRunner(t *testing.T) {
 		start.Env["RELAYBOT_PLUGIN_ID"] != "demo" {
 		t.Fatalf("host env = %+v", start.Env)
 	}
+	// runtime.data is <temp data dir>/plugins, so this is exactly
+	// <data>/plugins/<id> for the temporary data directory under test.
+	wantDataDir := filepath.Join(runtime.data, "demo")
+	if got := start.Env["RELAYBOT_PLUGIN_DATA_DIR"]; got != wantDataDir {
+		t.Fatalf("plugin data dir env = %q, want %q", got, wantDataDir)
+	}
 	if !strings.HasPrefix(start.Entry, packages) {
 		t.Fatalf("entry %q is outside the package root", start.Entry)
 	}

@@ -1,15 +1,21 @@
-// Status polling for the overview, adapter and plugin pages. Every 10 seconds
+// Status polling for the overview, adapter and plugin pages. Every 5 seconds
 // GET /api/status is read and the page's status areas are patched in place.
 // Polling pauses while the document is hidden and resumes when it is visible
 // again. A failed request is retried on the next tick; nothing is surfaced.
 //
-// One exception: when the set of plugins still waiting for a host-service
-// decision changes, the page reloads, so a newly registered plugin's approval
-// dialog appears without a manual refresh.
+// The adapter and plugin pages compare the set of online processes, and each
+// process's registered/starting state, against the markers the server rendered.
+// A process that appears (just started), disappears, or finishes registering
+// changes the page's structure, so the server is asked to render the page again
+// instead of patching rows that do not exist yet. This is what makes a process
+// started from the panel show up without a manual refresh.
+//
+// The overview keeps patching its tables and counters; a structural change
+// there also reloads.
 (function () {
   "use strict";
 
-  var INTERVAL_MS = 10000;
+  var INTERVAL_MS = 5000;
   var region = document.querySelector("[data-status-region]");
   if (!region) {
     return;
@@ -21,8 +27,10 @@
   var channelTable = document.querySelector("[data-status-channels-table]");
   var pluginTable = document.querySelector("[data-status-plugins-table]");
   var channelBlocks = document.querySelectorAll("[data-channel-id]");
+  var processKind = region.getAttribute("data-status-processes") || "";
 
   var initialPending = null;
+  var initialProcessKey = null;
 
   function text(node, value) {
     if (node && node.textContent !== value) {
@@ -46,12 +54,6 @@
       " " + pad(parsed.getHours()) + ":" + pad(parsed.getMinutes()) + ":" + pad(parsed.getSeconds());
   }
 
-  function setClass(node, name, enabled) {
-    if (node) {
-      node.classList.toggle(name, Boolean(enabled));
-    }
-  }
-
   // pendingKey identifies the plugins still waiting for a decision. Only a
   // change in this set justifies a full reload.
   function pendingKey(plugins) {
@@ -65,6 +67,39 @@
     return pending.sort().join("|");
   }
 
+  // processKey lists the online processes and whether each has registered.
+  // "starting" is a live runner process that has not spoken the extension
+  // protocol yet; "registered" is a full session. The DOM and the payload use
+  // the same spelling so they can be compared directly.
+  function processKey(processes) {
+    var parts = [];
+    (processes || []).forEach(function (process) {
+      var id = String(process.id || "");
+      if (!id) {
+        return;
+      }
+      parts.push(id + ":" + (process.registered ? "registered" : "starting"));
+    });
+    return parts.sort().join("|");
+  }
+
+  function domProcessKey(kind) {
+    var selector = kind === "plugin" ? "[data-plugin-online]" : "[data-process-online]";
+    var attr = kind === "plugin" ? "data-plugin-state" : "data-process-state";
+    var parts = [];
+    Array.prototype.forEach.call(document.querySelectorAll(selector), function (node) {
+      var id = node.getAttribute("data-plugin-id") || node.getAttribute("data-process-id") || "";
+      if (id) {
+        parts.push(id + ":" + (node.getAttribute(attr) || "starting"));
+      }
+    });
+    return parts.sort().join("|");
+  }
+
+  function payloadProcessKey(payload, kind) {
+    return processKey(kind === "plugin" ? payload.plugins : payload.adapterProcesses);
+  }
+
   function channelRows(payload) {
     var rows = [];
     (payload.adapterProcesses || []).forEach(function (process) {
@@ -73,22 +108,6 @@
       });
     });
     return rows;
-  }
-
-  function patchChannelCells(row, channel) {
-    var cells = row.children;
-    // Overview table: 适配器 / 渠道 / 机器人账号 / 状态 / 自.
-    if (cells.length >= 5) {
-      text(cells[2], channel.account || "—");
-      patchStateBadge(cells[3], channel);
-      text(cells[4], localTime(channel.since));
-      return;
-    }
-    // Adapter card channel block: head badge plus a key/value list.
-    var badge = row.querySelector(".channel-head .badge");
-    if (badge) {
-      paintBadge(badge, channel);
-    }
   }
 
   function paintBadge(badge, channel) {
@@ -112,6 +131,22 @@
     if (reason) {
       reason.textContent = channel.reason || "";
       reason.hidden = !channel.reason;
+    }
+  }
+
+  function patchChannelCells(row, channel) {
+    var cells = row.children;
+    // Overview table: 适配器 / 渠道 / 机器人账号 / 状态 / 自.
+    if (cells.length >= 5) {
+      text(cells[2], channel.account || "—");
+      patchStateBadge(cells[3], channel);
+      text(cells[4], localTime(channel.since));
+      return;
+    }
+    // Adapter card channel block: head badge plus a key/value list.
+    var badge = row.querySelector(".channel-head .badge");
+    if (badge) {
+      paintBadge(badge, channel);
     }
   }
 
@@ -211,34 +246,36 @@
     }
   }
 
-  // The plugins page renders one card per online session and moves stopped
-  // plugins to the offline install list, so an online/offline change alters
-  // the page's structure (badges, tool forms, offline card with 启动). Patch
-  // nothing row by row there: when the set of online plugin IDs changes, let
-  // the server render the page again. While the set stays the same the page is
-  // left alone, so a half-typed tool argument or setting survives polling.
-  function patchPluginCards(payload) {
-    if (!document.querySelector("[data-plugin-online], [data-plugin-empty]")) {
-      return;
+  // A structural change needs the server to render the page again, but a
+  // reload in the middle of editing throws away whatever the administrator was
+  // typing. While a control inside the status region is focused and still
+  // dirty, the reload is deferred to the next tick instead; a structural change
+  // is rare, so waiting a few seconds costs nothing and losing a half-written
+  // setting costs a lot.
+  function editing() {
+    var active = document.activeElement;
+    if (!active || !region.contains(active)) {
+      return false;
     }
-    var cards = document.querySelectorAll("[data-plugin-online]");
-    var plugins = payload.plugins || [];
-    var online = {};
-    plugins.forEach(function (plugin) {
-      online[String(plugin.id || "")] = true;
-    });
-    var changed = cards.length !== plugins.length;
-    for (var index = 0; !changed && index < cards.length; index++) {
-      if (!online[cards[index].getAttribute("data-plugin-id")]) {
-        changed = true;
-      }
+    if (!/^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)) {
+      return false;
     }
-    if (changed) {
-      reload();
+    if (active.type === "checkbox" || active.type === "radio") {
+      return false;
     }
+    var current = active.value;
+    var initial = active.defaultValue !== undefined ? active.defaultValue : current;
+    return current !== initial;
   }
 
+  var reloadDeferred = false;
+
   function reload() {
+    if (editing()) {
+      reloadDeferred = true;
+      return;
+    }
+    reloadDeferred = false;
     window.location.reload();
   }
 
@@ -250,11 +287,20 @@
       reload();
       return;
     }
+    if (processKind) {
+      var key = payloadProcessKey(payload, processKind);
+      if (initialProcessKey === null) {
+        initialProcessKey = domProcessKey(processKind);
+      }
+      if (key !== initialProcessKey) {
+        reload();
+        return;
+      }
+    }
     patchCounters(payload);
     patchChannelTable(payload);
     patchChannelBlocks(payload);
     patchPluginTable(payload);
-    patchPluginCards(payload);
   }
 
   function poll() {
@@ -279,5 +325,18 @@
     if (document.visibilityState === "visible") {
       poll();
     }
+  });
+  // The next tick re-detects the same structural change on its own, so a
+  // deferred reload is never lost. Leaving the field is the earlier, more
+  // responsive moment to honour it: the text is already committed or abandoned.
+  document.addEventListener("focusout", function () {
+    if (!reloadDeferred) {
+      return;
+    }
+    window.setTimeout(function () {
+      if (reloadDeferred && !editing()) {
+        reload();
+      }
+    }, 0);
   });
 })();

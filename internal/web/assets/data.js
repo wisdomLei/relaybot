@@ -197,8 +197,8 @@
     meta.textContent = rows.length + " 行 · " + (payload.elapsed_ms || 0) + " ms" +
       (payload.truncated ? " · 结果已截断至 500 行" : "");
     if (!columns.length) {
-      wrap.style.display = "none";
-      empty.style.display = "";
+      wrap.hidden = true;
+      empty.hidden = false;
       empty.textContent = "语句已执行，没有返回结果集。";
       return;
     }
@@ -230,8 +230,8 @@
       body.appendChild(tr);
     }
     table.appendChild(body);
-    wrap.style.display = "";
-    empty.style.display = "none";
+    wrap.hidden = false;
+    empty.hidden = true;
   }
 
   function run() {

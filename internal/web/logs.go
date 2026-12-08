@@ -2,12 +2,14 @@ package web
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,7 +30,20 @@ type logLine struct {
 	Level     string            `json:"level"`
 	Message   string            `json:"message"`
 	Component string            `json:"component"`
-	Fields    map[string]string `json:"fields,omitempty"`
+	// Source is the unified log source: "host" or "adapter:<id>"/"plugin:<id>".
+	// The page renders it as a column so one window can show every process.
+	Source string            `json:"source,omitempty"`
+	Fields map[string]string `json:"fields,omitempty"`
+}
+
+// logSource is one tab in the unified log window: the host log plus one tab
+// per installed adapter/plugin. Label is the full title shown in tooltips and
+// on the full-page view; Tab is the short name the sheet renders.
+type logSource struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	Tab   string `json:"tab"`
+	Kind  string `json:"kind"`
 }
 
 // logTailPayload is one page of the terminal-style log viewer. NextBefore is a
@@ -37,13 +52,79 @@ type logTailPayload struct {
 	Lines      []logLine `json:"lines"`
 	NextBefore int64     `json:"next_before"`
 	HasMore    bool      `json:"has_more"`
+	Source     string    `json:"source,omitempty"`
 }
 
 // handleLogsPage renders the full-page log viewer. The lines themselves are
 // loaded by GET /api/logs/tail, the same endpoint the bottom drawer uses.
 func (s *Server) handleLogsPage(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	data := s.baseData(r, session, "日志")
-	s.render(w, "logs.html", data)
+	// baseData already resolves the tab list and the ?source= selection.
+	s.render(w, "logs.html", s.baseData(r, session, "日志"))
+}
+
+// logSources is the list the unified log window offers: the host's own log and
+// every installed adapter/plugin whose runner log the host can read. An
+// external process has no runner log, so it is not offered.
+func (s *Server) logSources(ctx context.Context) []logSource {
+	sources := []logSource{{ID: "host", Label: "宿主 · relaybot.log", Tab: "宿主", Kind: "host"}}
+	if s.adapterController != nil {
+		if installs, err := s.adapterController.ListInstalled(ctx); err == nil {
+			for _, install := range installs {
+				label := install.DisplayName
+				if label == "" {
+					label = install.ID
+				}
+				sources = append(sources, logSource{
+					ID: "adapter:" + install.ID, Label: "适配器 · " + label,
+					Tab: label, Kind: "adapter",
+				})
+			}
+		}
+	}
+	if s.pluginController != nil {
+		if installs, err := s.pluginController.ListInstalled(ctx); err == nil {
+			for _, install := range installs {
+				label := install.DisplayName
+				if label == "" {
+					label = install.ID
+				}
+				sources = append(sources, logSource{
+					ID: "plugin:" + install.ID, Label: "插件 · " + label,
+					Tab: label, Kind: "plugin",
+				})
+			}
+		}
+	}
+	sort.SliceStable(sources, func(i, j int) bool {
+		left, right := sourceRank(sources[i].Kind), sourceRank(sources[j].Kind)
+		if left != right {
+			return left < right
+		}
+		return sources[i].Label < sources[j].Label
+	})
+	return sources
+}
+
+// sourceRank puts the host log first, then adapters, then plugins. The sheet
+// opens on the host tab, so it should also be the leftmost one.
+func sourceRank(kind string) int {
+	switch kind {
+	case "host":
+		return 0
+	case "adapter":
+		return 1
+	default:
+		return 2
+	}
+}
+
+func logSourceKnown(sources []logSource, id string) bool {
+	for _, source := range sources {
+		if source.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) handleLogsTail(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
@@ -55,21 +136,82 @@ func (s *Server) handleLogsTail(w http.ResponseWriter, r *http.Request, session 
 	if lines > logTailMaxLines {
 		lines = logTailMaxLines
 	}
-	before := int64(0)
-	if value, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("before")), 10, 64); err == nil && value > 0 {
-		before = value
+	source := strings.TrimSpace(r.URL.Query().Get("source"))
+	if source == "" {
+		source = "host"
 	}
-	entries, nextBefore, hasMore, err := readLogPage(filepath.Join(s.cfg.LogDir, "relaybot.log"), before, lines)
-	if entries == nil {
-		entries = []logLine{}
-	}
-	payload := logTailPayload{Lines: entries, NextBefore: nextBefore, HasMore: hasMore}
+	payload := logTailPayload{Source: source}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		s.logger.Warn("read log tail", "error", err)
+	switch {
+	case source == "host":
+		before := int64(0)
+		if value, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("before")), 10, 64); err == nil && value > 0 {
+			before = value
+		}
+		entries, nextBefore, hasMore, err := readLogPage(filepath.Join(s.cfg.LogDir, "relaybot.log"), before, lines)
+		if entries == nil {
+			entries = []logLine{}
+		}
+		for index := range entries {
+			entries[index].Source = "host"
+		}
+		payload.Lines, payload.NextBefore, payload.HasMore = entries, nextBefore, hasMore
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.logger.Warn("read log tail", "error", err)
+		}
+	case strings.HasPrefix(source, "adapter:"):
+		payload.Lines = s.adapterLogLines(r.Context(), strings.TrimPrefix(source, "adapter:"), source, lines)
+	case strings.HasPrefix(source, "plugin:"):
+		payload.Lines = s.pluginLogLines(r.Context(), strings.TrimPrefix(source, "plugin:"), source, lines)
+	default:
+		payload.Lines = []logLine{}
 	}
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) adapterLogLines(ctx context.Context, id, source string, lines int) []logLine {
+	if s.adapterController == nil || id == "" {
+		return []logLine{}
+	}
+	text, err := s.adapterController.Logs(ctx, id, lines)
+	if err != nil {
+		s.logger.Warn("read adapter log", "adapter", id, "error", err)
+		return []logLine{}
+	}
+	return plainLogLines(text, source, id, lines)
+}
+
+func (s *Server) pluginLogLines(ctx context.Context, id, source string, lines int) []logLine {
+	if s.pluginController == nil || id == "" {
+		return []logLine{}
+	}
+	text, err := s.pluginController.Logs(ctx, id, lines)
+	if err != nil {
+		s.logger.Warn("read plugin log", "plugin", id, "error", err)
+		return []logLine{}
+	}
+	return plainLogLines(text, source, id, lines)
+}
+
+// plainLogLines turns a runner's plain-text log into the unified line shape.
+// Runner output is not structured, so each line is a RAW message tagged with
+// its source; the viewer still filters and searches it like host lines.
+func plainLogLines(text, source, component string, limit int) []logLine {
+	rows := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for len(rows) > 0 && strings.TrimSpace(rows[len(rows)-1]) == "" {
+		rows = rows[:len(rows)-1]
+	}
+	if limit > 0 && len(rows) > limit {
+		rows = rows[len(rows)-limit:]
+	}
+	result := make([]logLine, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, logLine{
+			Level: "RAW", Message: row, Component: component, Source: source,
+		})
+	}
+	return result
 }
 
 // readLogTail returns at most maxLines of the newest entries. It reads the last

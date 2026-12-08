@@ -19,6 +19,7 @@ import (
 
 	"relaybot/internal/app"
 	"relaybot/internal/config"
+	"relaybot/internal/demo"
 )
 
 func main() {
@@ -32,11 +33,17 @@ func main() {
 		case "spec":
 			runSubcommand("spec", runSpec, os.Args[2:])
 			return
+		case "demo-seed":
+			// Demo-only data seeding. It never runs as part of the normal host.
+			runSubcommand("demo-seed", runDemoSeed, os.Args[2:])
+			return
 		}
 	}
 
 	mode := flag.String("mode", "", "process mode: host or runner (default: desktop shell on Windows, host elsewhere)")
 	configPath := flag.String("config", "", "path to relaybot.json for host mode (relative paths resolve against the install root)")
+	demoBehavior := flag.String("demo-behavior", "", "demo process behavior (empty registers; sleep stays unregistered)")
+	demoManifestVersion := flag.String("demo-manifest-version", "", "demo process: report a different manifest version (install-conflict preview)")
 	flag.Parse()
 
 	var err error
@@ -49,6 +56,13 @@ func main() {
 		err = runHost(*configPath)
 	case "runner":
 		err = app.RunRunner(context.Background())
+	case "demo-process":
+		// A seeded demo adapter/plugin package starts this executable in demo
+		// mode. It is not a user-visible mode.
+		err = demo.RunProcess(context.Background(), demo.ProcessOptions{
+			Behavior:        *demoBehavior,
+			ManifestVersion: *demoManifestVersion,
+		})
 	default:
 		err = fmt.Errorf("unknown --mode %q (use host or runner)", *mode)
 	}

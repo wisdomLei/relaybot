@@ -1,15 +1,13 @@
-// Adapter page behaviour: confirmation for stop/restart, the adapter id
-// re-entry for a destructive uninstall, and the read-only runner log viewer.
+// Adapter page behaviour: confirmation for lifecycle switches, the adapter id
+// re-entry for a destructive uninstall, and the data-disposition wiring.
 // The panel's CSP forbids inline scripts and inline event handlers, so
 // everything is wired here by data attribute.
 //
-// Nothing here reads host-supplied values as code: the log text is written with
-// textContent, and the id typed into the confirm box is only compared with the
-// id the server rendered.
+// Logs are no longer read here: the unified /logs window owns every source and
+// the card links to it with ?source=adapter:<id>. This script only ever compares
+// the id typed into the confirm box with the id the server rendered.
 (function () {
   "use strict";
-
-  var LOG_POLL_MS = 5000;
 
   function adapterName(form) {
     return form.getAttribute("data-adapter-name") || form.getAttribute("data-uninstall-form") || "";
@@ -64,60 +62,6 @@
     );
   }
 
-  // ---- runner log viewer ---------------------------------------------------
-  function logPanel(id) {
-    return document.querySelector("[data-adapter-log='" + id + "']");
-  }
-
-  function loadLog(id) {
-    var panel = logPanel(id);
-    if (!panel || panel.hidden) {
-      return;
-    }
-    var view = panel.querySelector("[data-adapter-log-view]");
-    var status = panel.querySelector("[data-adapter-log-status]");
-    var tail = panel.querySelector("[data-adapter-log-tail]");
-    var lines = tail ? Number(tail.value) || 200 : 200;
-    fetch("/adapters/" + encodeURIComponent(id) + "/logs?tail=" + lines, {
-      credentials: "same-origin",
-      headers: { Accept: "text/plain" }
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().then(function (text) {
-          throw new Error(text.trim() || ("HTTP " + response.status));
-        });
-      }
-      return response.text();
-    }).then(function (text) {
-      // The runner log is plain text from an adapter process: it is only ever
-      // placed as a text node, never parsed as markup.
-      view.textContent = text.trim() ? text : "（暂无日志）";
-      if (status) {
-        status.textContent = "已更新";
-      }
-      var follow = panel.querySelector("[data-adapter-log-follow]");
-      if (follow && follow.checked) {
-        view.scrollTop = view.scrollHeight;
-      }
-    }).catch(function (error) {
-      if (status) {
-        status.textContent = "读取失败：" + (error && error.message ? error.message : "未知错误");
-      }
-    });
-  }
-
-  function toggleLog(id, button) {
-    var panel = logPanel(id);
-    if (!panel) {
-      return;
-    }
-    panel.hidden = !panel.hidden;
-    button.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
-    if (!panel.hidden) {
-      loadLog(id);
-    }
-  }
-
   // ---- wiring --------------------------------------------------------------
   document.addEventListener("submit", function (event) {
     var form = event.target;
@@ -143,29 +87,5 @@
     }
   });
 
-  document.addEventListener("click", function (event) {
-    var toggle = event.target.closest("[data-adapter-log-toggle]");
-    if (toggle) {
-      toggleLog(toggle.getAttribute("data-adapter-log-toggle"), toggle);
-      return;
-    }
-    var refresh = event.target.closest("[data-adapter-log-refresh]");
-    if (refresh) {
-      loadLog(refresh.getAttribute("data-adapter-log-refresh"));
-    }
-  });
-
   Array.prototype.forEach.call(document.querySelectorAll("[data-uninstall-form]"), syncUninstall);
-
-  window.setInterval(function () {
-    if (document.visibilityState !== "visible") {
-      return;
-    }
-    Array.prototype.forEach.call(document.querySelectorAll("[data-adapter-log]"), function (panel) {
-      var follow = panel.querySelector("[data-adapter-log-follow]");
-      if (!panel.hidden && follow && follow.checked) {
-        loadLog(panel.getAttribute("data-adapter-log"));
-      }
-    });
-  }, LOG_POLL_MS);
 })();

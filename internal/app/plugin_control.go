@@ -81,6 +81,10 @@ func (p pluginControl) Status(ctx context.Context, pluginID string) (web.PluginP
 	}, nil
 }
 
+func (p pluginControl) SetAutostart(ctx context.Context, pluginID string, autostart bool) error {
+	return p.runtime.SetAutostart(ctx, pluginID, autostart)
+}
+
 func (p pluginControl) ListInstalled(ctx context.Context) ([]web.PluginInstallView, error) {
 	items, err := p.runtime.ListInstalled(ctx)
 	if err != nil {

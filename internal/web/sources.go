@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"relaybot/channel"
@@ -27,14 +28,85 @@ type AdapterChannelView struct {
 	AccountName string        `json:"accountName,omitempty"`
 	Account     string        `json:"account,omitempty"`
 	Owner       string        `json:"owner,omitempty"`
-	Mode        string        `json:"mode,omitempty"`
-	ModeLabel   string        `json:"modeLabel,omitempty"`
-	LoginModes  []string      `json:"loginModes,omitempty"`
-	Services    []ServiceView `json:"services,omitempty"`
-	State       string        `json:"state,omitempty"`
-	StateLabel  string        `json:"stateLabel"`
-	Reason      string        `json:"reason,omitempty"`
-	Since       time.Time     `json:"since,omitempty"`
+	// OwnerOptions are the selectable candidates for the owner picker. They are
+	// convenience, not a constraint: the picker keeps a free-text fallback, so
+	// an unknown or legacy id is still postable. Never exported to the status
+	// API, which is polled every 10 seconds.
+	OwnerOptions []ownerOption `json:"-"`
+	Mode         string        `json:"mode,omitempty"`
+	ModeLabel    string        `json:"modeLabel,omitempty"`
+	LoginModes   []string      `json:"loginModes,omitempty"`
+	Services     []ServiceView `json:"services,omitempty"`
+	State        string        `json:"state,omitempty"`
+	StateLabel   string        `json:"stateLabel"`
+	Reason       string        `json:"reason,omitempty"`
+	Since        time.Time     `json:"since,omitempty"`
+}
+
+// ownerOption is one selectable channel owner candidate on the adapters page.
+type ownerOption struct {
+	ID     string
+	Title  string
+	Search string
+}
+
+// channelOwnerOptions lists who could own this channel: the channel's known
+// contacts and message senders, plus every owner already stored on any
+// channel. The current owner is always in that set, so it is always offered.
+// Best effort throughout: a failing candidate source is skipped, never fatal.
+func (s *Server) channelOwnerOptions(ctx context.Context, channelID string) []ownerOption {
+	if channelID == "" {
+		return nil
+	}
+	var result []ownerOption
+	seen := make(map[string]bool)
+	add := func(id, name string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		// A channel's stored ids are usually scoped (<channelId>/<nativeId>);
+		// the native part is the more useful label. The full id still searches.
+		display := id
+		if strings.HasPrefix(id, channelID+"/") {
+			display = strings.TrimPrefix(id, channelID+"/")
+		}
+		title := name
+		if title == "" {
+			title = display
+		}
+		result = append(result, ownerOption{
+			ID: id, Title: title, Search: strings.TrimSpace(title + " " + id),
+		})
+	}
+	if contacts, err := s.store.ContactOptions(ctx, 500); err == nil {
+		for _, contact := range contacts {
+			if strings.HasPrefix(contact.ID, channelID+"/") {
+				add(contact.ID, contact.Name)
+			}
+		}
+	}
+	if senders, err := s.store.MessageSenderOptions(ctx, 500); err == nil {
+		for _, sender := range senders {
+			if strings.HasPrefix(sender.ID, channelID+"/") {
+				add(sender.ID, sender.Name)
+			}
+		}
+	}
+	if settings, err := s.store.ListSettings(ctx); err == nil {
+		for key, owner := range settings {
+			if strings.HasPrefix(key, "channel.") && strings.HasSuffix(key, ".owner") && owner != "" {
+				add(owner, "")
+			}
+		}
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].Title != result[j].Title {
+			return result[i].Title < result[j].Title
+		}
+		return result[i].ID < result[j].ID
+	})
+	return result
 }
 
 // AdapterProcessView is one adapter process. A process owns one card in the
@@ -56,6 +128,12 @@ type AdapterProcessView struct {
 	Autostart        bool   `json:"autostart"`
 	CanStart         bool   `json:"canStart"`
 	InstallConflict  string `json:"installConflict,omitempty"`
+	// Running is true when the runner reports a live process or the adapter has
+	// registered; Registered is true only for an extension-protocol session.
+	// A process that is up but not yet registered is shown as starting.
+	Running    bool `json:"running"`
+	Registered bool `json:"registered"`
+	ProcessPID int  `json:"pid,omitempty"`
 }
 
 // ToolView is one plugin tool declared in its manifest.
@@ -101,6 +179,11 @@ type PluginView struct {
 	Autostart        bool   `json:"autostart"`
 	CanStart         bool   `json:"canStart"`
 	InstallConflict  string `json:"installConflict,omitempty"`
+	// Running/Registered distinguish a live runner process from a completed
+	// extension registration; see AdapterProcessView.
+	Running    bool `json:"running"`
+	Registered bool `json:"registered"`
+	ProcessPID int  `json:"pid,omitempty"`
 	// Runtime/Engine come from the installation record: "script"/"js" for a
 	// script plugin, empty for a process plugin or an external process.
 	Runtime      string            `json:"runtime,omitempty"`
@@ -193,6 +276,9 @@ func (s *Server) adapterViews() []AdapterProcessView {
 		if process.DisplayName == "" {
 			process.DisplayName = process.ID
 		}
+		// A view from the extension-protocol source is a registered session;
+		// only the runner-only "starting" views appended later are not.
+		process.Registered = true
 		for index := range process.Channels {
 			view := &process.Channels[index]
 			if view.Name == "" {
@@ -231,6 +317,9 @@ func (s *Server) pluginViews() []PluginView {
 	plugins := s.pluginSource()
 	for index := range plugins {
 		view := &plugins[index]
+		// Sessions reported by the extension protocol are registered; the
+		// runner-only "starting" views are appended later with Registered false.
+		view.Registered = true
 		if view.DisplayName == "" {
 			view.DisplayName = view.ID
 		}

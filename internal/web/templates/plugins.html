@@ -12,7 +12,7 @@
   <p class="hint">上传插件包（zip）后，宿主只读取包内的 <code>plugin.json</code>，不执行任何代码。先看预览，确认无误再安装。安装只是把包解到宿主的包目录并写一条安装记录，不会自动启动插件。</p>
   <form method="post" action="/plugins/install/preview" enctype="multipart/form-data" data-install-preview>
     <input type="hidden" name="csrf" value="{{.CSRF}}">
-    <label class="field" style="max-width:520px;"><span>插件包（zip）</span>
+    <label class="field field-wide"><span>插件包（zip）</span>
       <input type="file" name="package" accept=".zip,application/zip" required>
     </label>
     <button class="sm" type="submit">读取预览</button>
@@ -31,79 +31,136 @@
         <span class="choice-note">安装后由本机 runner 启动时会在本机执行插件代码，请只安装来源可信的包。</span>
       </span>
     </label>
-    <div class="row" style="margin-top:10px;">
+    <div class="row mt-3">
       <button class="sm primary" type="submit">确认安装</button>
       <button class="sm ghost" type="button" data-install-reset>取消</button>
     </div>
   </form>
 </details>
 
-<div data-status-region>
-<h2 class="section-title">在线会话（{{len .Plugins}}）</h2>
-<p class="hint" style="margin-top:-6px;">插件进程通过扩展协议注册后出现在这里。外部启动的插件标记为“外部进程 / 未托管”；由宿主安装的包可以在这里停止、重启和查看日志。</p>
+<div data-status-region data-status-processes="plugin">
+<div class="section-head">
+  <h2 class="section-title">在线会话（{{len .Plugins}}）</h2>
+  <span class="section-note">状态每 5 秒自动刷新</span>
+</div>
+<p class="hint">插件进程通过扩展协议注册后出现在这里；刚启动、尚未注册的进程也会立即显示为“启动中”。外部启动的插件标记为“外部进程 / 未托管”；由宿主安装的包可以在这里启停、重启和查看日志。</p>
 {{if .Plugins}}
 <div class="entity-list">
   {{range .Plugins}}{{$plugin := .ID}}
-  <details class="entity-card" data-plugin-id="{{.ID}}" data-plugin-online="1">
+  <details class="entity-card" data-plugin-id="{{.ID}}" data-plugin-online="1" data-plugin-state="{{if .Registered}}registered{{else}}starting{{end}}">
     <summary>
       <span class="entity-title">
         <strong>{{.DisplayName}}</strong>
         <span class="muted mono">{{.ID}}</span>
       </span>
       <span class="entity-meta">
-        <span class="badge ok"><span class="dot"></span>在线</span>
+        {{if .Registered}}<span class="badge ok"><span class="dot"></span>在线</span>
+        {{else}}<span class="badge warn"><span class="dot"></span>启动中</span>{{end}}
         {{if .Managed}}<span class="badge ok">已安装 · 托管</span>{{else}}<span class="badge warn">外部进程 / 未托管</span>{{end}}
         {{if .InstallConflict}}<span class="badge err">版本不一致</span>{{end}}
         {{if .Autostart}}<span class="badge muted">开机自启</span>{{end}}
-        {{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span>{{else}}<span class="chip">黑名单</span>{{end}}
+        {{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span>{{else if .AccessMode}}<span class="chip">黑名单</span>{{end}}
       </span>
     </summary>
     <div class="entity-body">
-      <table>
-        <tr><th class="narrow">项目</th><th>值</th></tr>
-        <tr><td class="narrow">版本</td><td class="mono">{{if .Version}}{{.Version}}{{else}}—{{end}}</td></tr>
-        <tr><td class="narrow">运行时</td><td>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</td></tr>
-        <tr><td class="narrow">触发</td><td>{{if .Trigger}}<span class="mono">{{.Trigger}}</span>{{else}}<span class="muted">无触发词</span>{{end}}</td></tr>
-        <tr><td class="narrow">观察消息</td><td>{{if .Observers}}<span class="badge ok">是</span>{{else}}<span class="badge muted">否</span>{{end}}</td></tr>
-        <tr><td class="narrow">订阅事件</td><td>{{range .Events}}<span class="chip mono">{{.}}</span> {{else}}<span class="muted">—</span>{{end}}</td></tr>
-        <tr><td class="narrow">访问模式</td><td>{{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span> 仅列表中的会话可以调用{{else}}<span class="chip">黑名单</span> 列表中的会话不能调用{{end}}</td></tr>
-        <tr><td class="narrow">进程</td><td>{{if .Managed}}已安装{{if .InstalledVersion}} <span class="mono">{{.InstalledVersion}}</span>{{end}}，由宿主 runner 管理{{if .Autostart}}，开机自启{{end}}{{else}}外部进程 / 未托管：宿主没有这个插件的安装记录{{end}}{{if .InstallConflict}}<br><span class="badge err">在线版本与安装版本不一致，当前为外部进程</span> <span class="muted">{{.InstallConflict}}</span>{{end}}</td></tr>
-        <tr><td class="narrow">上线时间</td><td class="mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</td></tr>
-      </table>
+      <dl class="facts">
+        <dt>版本</dt><dd class="mono">{{if .Version}}{{.Version}}{{else}}—{{end}}</dd>
+        <dt>运行时</dt><dd>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</dd>
+        {{if .Registered}}
+        <dt>触发</dt><dd>{{if .Trigger}}<span class="mono">{{.Trigger}}</span>{{else}}<span class="muted">无触发词</span>{{end}}</dd>
+        <dt>观察消息</dt><dd>{{if .Observers}}<span class="badge ok">是</span>{{else}}<span class="badge muted">否</span>{{end}}</dd>
+        <dt>订阅事件</dt><dd>{{range .Events}}<span class="chip mono">{{.}}</span> {{else}}<span class="muted">—</span>{{end}}</dd>
+        <dt>访问模式</dt><dd>{{if eq .AccessMode "whitelist"}}<span class="chip allow">白名单</span> 仅列表中的会话可以调用{{else}}<span class="chip">黑名单</span> 列表中的会话不能调用{{end}}</dd>
+        {{end}}
+        {{if gt .ProcessPID 0}}<dt>进程 PID</dt><dd class="mono">{{.ProcessPID}}</dd>{{end}}
+        <dt>运行方式</dt><dd>{{if .Managed}}已安装{{if .InstalledVersion}} <span class="mono">{{.InstalledVersion}}</span>{{end}}，由宿主 runner 管理{{if .Autostart}}，开机自启{{end}}{{else}}外部进程 / 未托管：宿主没有这个插件的安装记录{{end}}{{if .InstallConflict}}<br><span class="badge err">在线版本与安装版本不一致，当前为外部进程</span> <span class="muted">{{.InstallConflict}}</span>{{end}}</dd>
+        <dt>上线时间</dt><dd class="mono">{{if not .Since.IsZero}}{{timefmt .Since}}{{else}}—{{end}}</dd>
+      </dl>
 
-      <h3>数据权限</h3>
-      <p class="hint">这里决定宿主服务（读历史、读媒体、发送、撤回）能不能超出上面的会话名单。<strong>会话投递</strong>管的是“消息会不会送给这个插件”，<strong>数据权限</strong>管的是“插件自己调宿主服务时能碰到哪些会话”，两者互相独立。插件是否真的能调某项服务，还要看下面的“宿主服务”授权。</p>
+      <div class="block">
+        <div class="block-head">
+          <h3>进程</h3>
+          <span class="cap">开关即运行状态</span>
+        </div>
+        {{if .Managed}}
+        <div class="lifecycle-bar">
+          <form method="post" action="/plugins/{{$plugin}}/stop" data-live-off data-confirm="停止后插件会退出，触发器和观察者不再收到消息。确认停止？">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="switch run-switch" type="submit" role="switch" aria-checked="true" aria-label="停止插件 {{.DisplayName}}">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">{{if .Registered}}运行中{{else}}启动中{{end}}<span class="switch-state">{{if .Registered}}点按停止{{else}}已启动，等待注册；点按停止{{end}}</span></span>
+            </button>
+          </form>
+          <form method="post" action="/plugins/{{$plugin}}/restart" data-live-off data-confirm="重启会先让插件退出再重新启动。确认重启？">
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <button class="sm" type="submit">重启</button>
+          </form>
+          <form method="post" action="/plugins/{{$plugin}}/autostart" data-live-off>
+            <input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+            <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+              <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启，宿主重启后自动拉起{{else}}已关闭，重启后需手动启动{{end}}</span></span>
+            </button>
+          </form>
+          <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}" data-log-open-source="plugin:{{$plugin}}">查看日志</a>
+        </div>
+        <p class="hint">这个插件是宿主安装的包，进程由本机 runner 启动和停止。日志已并入统一的“日志”页，按来源筛选。</p>
+        {{else}}
+        <p class="hint">外部进程 / 未托管：这个插件是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供启动、停止、重启或日志。请在启动它的那个终端或服务管理器里管理。</p>
+        {{end}}
+      </div>
+
+      {{if .Registered}}
+      <div class="block">
+        <div class="block-head">
+          <h3>数据权限</h3>
+        </div>
+        <p class="hint">这里决定宿主服务（读历史、读媒体、发送、撤回）能不能超出上面的会话名单。<strong>会话投递</strong>管的是“消息会不会送给这个插件”，<strong>数据权限</strong>管的是“插件自己调宿主服务时能碰到哪些会话”，两者互相独立。插件是否真的能调某项服务，还要看下面的“宿主服务”授权。</p>
       <div class="scope-grid">
-        <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/data-scope" data-scope-kind="read">
+        <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/data-scope" data-scope-kind="read" data-settle>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <fieldset>
             <legend>数据读取
               {{if .DataScopePending}}<span class="badge warn">待审批：插件申请了全部渠道</span>
-              {{else if eq .DataScope "all"}}<span class="badge err">全部渠道</span>
-              {{else}}<span class="badge ok">仅会话名单</span>{{end}}
+              {{else if eq .DataScope "all"}}<span class="badge err" data-live-region="plugin-data-scope" data-live-key="{{$plugin}}">全部渠道</span>
+              {{else}}<span class="badge ok" data-live-region="plugin-data-scope" data-live-key="{{$plugin}}">仅会话名单</span>{{end}}
             </legend>
-            <div class="choice-list">
-              <label class="choice">
-                <input type="radio" name="scope" value="scoped" {{if ne .DataScope "all"}}checked{{end}}>
-                <span class="choice-text">仅会话名单
-                  <span class="choice-note">history.query / history.get / media.read 只能读会话名单里的会话。</span>
+            {{/* A switch over the two scope values, settle-on-change. The same
+                 two same-named radios the previous version carried stay in the
+                 DOM so the posted body is still scope=scoped|all; only the
+                 presentation becomes a switch. Widening to "all" keeps the
+                 confirm dialog; the saved value is announced beside the
+                 control by the badge live region and a toast with an undo
+                 button that re-posts the previous value. A <span> instead of a
+                 <label> on purpose: a label binds only its first descendant
+                 control, so wrapping two radios in one would make the "all"
+                 state unreachable by mouse — settle.js flips the checked radio
+                 on click instead. */}}
+            <div class="switch-scope" data-scope-switch>
+              <span class="switch">
+                <input type="radio" class="switch-input" name="scope" value="scoped" {{if ne .DataScope "all"}}checked{{end}}>
+                <input type="radio" class="switch-input" name="scope" value="all" {{if eq .DataScope "all"}}checked{{end}}>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span class="switch-label">仅读会话名单
+                  <span class="switch-state">{{if ne .DataScope "all"}}当前：仅会话名单{{else}}当前：全部渠道{{end}}</span>
                 </span>
-              </label>
-              <label class="choice">
-                <input type="radio" name="scope" value="all" {{if eq .DataScope "all"}}checked{{end}}>
-                <span class="choice-text">全部渠道
-                  <span class="choice-note">history.query / history.get / media.read 可以读会话名单之外的会话。</span>
-                </span>
-              </label>
-            </div>
-            <div class="scope-warning">警告：批准“全部渠道”后，这个插件可以读取<strong>所有适配器、所有私聊、所有群聊</strong>的历史消息和媒体，不再受会话名单限制。宿主会记录每一次跨范围调用。</div>
-            <div class="row" style="margin-top:10px;">
+              </span>
+              <span class="scope-warning">警告：批准“全部渠道”后，这个插件可以读取<strong>所有适配器、所有私聊、所有群聊</strong>的历史消息和媒体，不再受会话名单限制。宿主会记录每一次跨范围调用。</span>
               {{if .DataScopePending}}
-              <button class="sm danger" type="submit">批准全部渠道</button>
-              {{else}}
-              <button class="sm" type="submit" data-scope-save>保存数据读取权限</button>
+              <p class="hint">这个插件申请了“全部渠道”。不想批准就点“拒绝”并保持“仅读会话名单”；拒绝也会记录，插件下次注册不会重新弹审批。</p>
               {{end}}
             </div>
+            {{if .DataScopePending}}
+            <div class="row scope-actions">
+              <button class="sm danger" type="submit">批准全部渠道</button>
+              <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+            </div>
+            {{else}}
+            <div class="row scope-actions">
+              <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+            </div>
+            {{end}}
           </fieldset>
         </form>
         {{if .DataScopePending}}
@@ -112,206 +169,223 @@
         <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/data-scope">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="scope" value="scoped">
-          <p class="hint" style="margin:0;">这个插件申请了“全部渠道”。不想批准就拒绝：保持“仅会话名单”，并记录已决定，插件下次注册不会重新弹审批。</p>
-          <div class="row" style="margin-top:10px;">
+          <p class="hint mb-0">这个插件申请了“全部渠道”。不想批准就拒绝：保持“仅会话名单”，并记录已决定，插件下次注册不会重新弹审批。</p>
+          <div class="row mt-3">
             <button class="sm" type="submit">拒绝（保持仅会话名单）</button>
           </div>
         </form>
         {{end}}
-        <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/send-scope" data-scope-kind="send">
+        <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/send-scope" data-scope-kind="send" data-settle>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <fieldset>
             <legend>消息发送
               {{if .SendScopePending}}<span class="badge warn">待审批：插件申请了全部渠道</span>
-              {{else if eq .SendScope "all"}}<span class="badge err">全部渠道</span>
-              {{else}}<span class="badge ok">仅会话名单</span>{{end}}
+              {{else if eq .SendScope "all"}}<span class="badge err" data-live-region="plugin-send-scope" data-live-key="{{$plugin}}">全部渠道</span>
+              {{else}}<span class="badge ok" data-live-region="plugin-send-scope" data-live-key="{{$plugin}}">仅会话名单</span>{{end}}
             </legend>
-            <div class="choice-list">
-              <label class="choice">
-                <input type="radio" name="scope" value="scoped" {{if ne .SendScope "all"}}checked{{end}}>
-                <span class="choice-text">仅会话名单
-                  <span class="choice-note">message.send / message.recall 只能作用于会话名单里的会话。</span>
+            {{/* Same structure as the data-scope switch above; see that comment
+                 for why the wrapper is a <span>, not a <label>. */}}
+            <div class="switch-scope" data-scope-switch>
+              <span class="switch">
+                <input type="radio" class="switch-input" name="scope" value="scoped" {{if ne .SendScope "all"}}checked{{end}}>
+                <input type="radio" class="switch-input" name="scope" value="all" {{if eq .SendScope "all"}}checked{{end}}>
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                <span class="switch-label">仅向会话名单发送
+                  <span class="switch-state">{{if ne .SendScope "all"}}当前：仅会话名单{{else}}当前：全部渠道{{end}}</span>
                 </span>
-              </label>
-              <label class="choice">
-                <input type="radio" name="scope" value="all" {{if eq .SendScope "all"}}checked{{end}}>
-                <span class="choice-text">全部渠道
-                  <span class="choice-note">message.send / message.recall 可以作用于会话名单之外的会话。</span>
-                </span>
-              </label>
-            </div>
-            <div class="scope-warning">警告：批准“全部渠道”后，这个插件可以向<strong>所有适配器、所有私聊、所有群聊</strong>发送消息和撤回自己发出的消息，不再受会话名单限制。宿主会记录每一次跨范围调用。</div>
-            <div class="row" style="margin-top:10px;">
+              </span>
+              <span class="scope-warning">警告：批准“全部渠道”后，这个插件可以向<strong>所有适配器、所有私聊、所有群聊</strong>发送消息和撤回自己发出的消息，不再受会话名单限制。宿主会记录每一次跨范围调用。</span>
               {{if .SendScopePending}}
-              <button class="sm danger" type="submit">批准全部渠道</button>
-              {{else}}
-              <button class="sm" type="submit" data-scope-save>保存消息发送权限</button>
+              <p class="hint">这个插件申请了“全部渠道”。不想批准就点“拒绝”并保持“仅向会话名单发送”；拒绝也会记录，插件下次注册不会重新弹审批。</p>
               {{end}}
             </div>
+            {{if .SendScopePending}}
+            <div class="row scope-actions">
+              <button class="sm danger" type="submit">批准全部渠道</button>
+              <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+            </div>
+            {{else}}
+            <div class="row scope-actions">
+              <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+            </div>
+            {{end}}
           </fieldset>
         </form>
         {{if .SendScopePending}}
         <form class="scope-box scope-form" method="post" action="/plugins/{{$plugin}}/access/send-scope">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="scope" value="scoped">
-          <p class="hint" style="margin:0;">这个插件申请了“全部渠道”。不想批准就拒绝：保持“仅会话名单”，并记录已决定，插件下次注册不会重新弹审批。</p>
-          <div class="row" style="margin-top:10px;">
+          <p class="hint mb-0">这个插件申请了“全部渠道”。不想批准就拒绝：保持“仅会话名单”，并记录已决定，插件下次注册不会重新弹审批。</p>
+          <div class="row mt-3">
             <button class="sm" type="submit">拒绝（保持仅会话名单）</button>
           </div>
         </form>
         {{end}}
       </div>
       <p class="hint">待审批的申请不会自己生效；拒绝也会记录下来，插件下次注册不会重新弹审批。改动即时生效，不需要插件重连。</p>
-
-      <h3>进程</h3>
-      {{if .Managed}}
-      <p class="hint">这个插件是宿主安装的包，进程由本机 runner 启动和停止。日志只在页面内只读展示，不提供包下载或目录浏览。</p>
-      <div class="lifecycle-bar">
-        <form method="post" action="/plugins/{{$plugin}}/stop" data-confirm="停止后插件会退出，触发器和观察者不再收到消息。确认停止？">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="sm danger" type="submit">停止</button>
-        </form>
-        <form method="post" action="/plugins/{{$plugin}}/restart" data-confirm="重启会先让插件退出再重新启动。确认重启？">
-          <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="sm" type="submit">重启</button>
-        </form>
-        <button class="sm" type="button" data-plugin-log-toggle="{{$plugin}}" aria-expanded="false">查看日志</button>
       </div>
-      {{else}}
-      <p class="hint">外部进程 / 未托管：这个插件是自己在宿主外面启动的，宿主没有它的安装记录，所以不提供启动、停止或重启。请在启动它的那个终端或服务管理器里管理。</p>
-      {{end}}
-      <div class="plugin-log-panel" data-plugin-log="{{$plugin}}" hidden>
-        <div class="row">
-          <label class="row" style="gap:6px;"><span class="muted">行数</span>
-            <select data-plugin-log-tail>
-              <option value="200" selected>200</option>
-              <option value="500">500</option>
-              <option value="2000">2000</option>
+
+      <div class="block">
+        <div class="block-head">
+          <h3>会话访问</h3>
+          <span class="cap">决定哪些会话可以调用这个插件</span>
+        </div>
+        <form method="post" action="/plugins/{{.ID}}/access/mode" class="field-row" data-settle>
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label class="field">
+            <span data-live-region="plugin-access-mode" data-live-key="{{.ID}}">访问模式（当前：{{.AccessLabel}}）</span>
+            {{/* Two opposite strategies, not an on/off: the segments name both
+                 sides explicitly (D10). The same same-named radio group the
+                 previous <select> carried, so the posted body is still
+                 mode=blacklist|whitelist; data-settle submits on change. */}}
+            <span class="seg" role="radiogroup" aria-label="访问模式">
+              <label><input type="radio" name="mode" value="blacklist" {{if ne .AccessMode "whitelist"}}checked{{end}}><span>黑名单 · 列表内不能调用</span></label>
+              <label><input type="radio" name="mode" value="whitelist" {{if eq .AccessMode "whitelist"}}checked{{end}}><span>白名单 · 仅列表内可调用</span></label>
+            </span>
+            <span class="hint">改动即时保存，不需要插件重连。</span>
+          </label>
+          <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+        </form>
+        <p class="hint">白名单为空时谁都不能调用；该列表同时拦截触发器和消息观察。</p>
+
+        {{if .AccessScopes}}
+        <div class="table-frame"><table data-live-region="plugin-scopes" data-live-key="{{$plugin}}">
+          <tr><th>会话</th><th class="narrow">操作</th></tr>
+          {{range .AccessScopes}}
+          <tr>
+            <td>{{if .Name}}{{.Name}} {{end}}<span class="muted mono">{{.ID}}</span></td>
+            <td class="actions">
+              <form method="post" action="/plugins/{{$plugin}}/access/scopes/delete">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="conversation" value="{{.ID}}">
+                <button class="sm danger" type="submit">移出</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </table></div>
+        {{else}}
+        <p class="muted" data-live-region="plugin-scopes" data-live-key="{{$plugin}}">访问列表为空。</p>
+        {{end}}
+
+        <form method="post" action="/plugins/{{.ID}}/access/scopes" class="field-row">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <label class="field"><span>加入会话</span>
+            {{/* Searchable picker over the same conversation options; the 添加
+                 button stays, adding a list item is an action not a setting. */}}
+            <select name="conversation" data-combo>
+              <option value="">选择会话</option>
+              {{range $.AccessConvs}}<option value="{{.ID}}">{{.Title}}（{{.ID}}）</option>{{end}}
             </select>
           </label>
-          <button class="sm" type="button" data-plugin-log-refresh="{{$plugin}}">刷新</button>
-          <label class="check"><input type="checkbox" data-plugin-log-follow checked> 自动跟随</label>
-          <span class="hint" data-plugin-log-status></span>
-        </div>
-        <pre class="plugin-log-view" data-plugin-log-view tabindex="0" aria-live="off"></pre>
+          <button class="sm" type="submit">添加</button>
+          <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+        </form>
       </div>
 
-      <h3>会话访问</h3>
-      <form method="post" action="/plugins/{{.ID}}/access/mode" class="inline-form">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <label class="field" style="margin:0;flex:0 0 220px;"><span>访问模式</span>
-          <select name="mode">
-            <option value="blacklist" {{if ne .AccessMode "whitelist"}}selected{{end}}>黑名单 · 列表内不能调用</option>
-            <option value="whitelist" {{if eq .AccessMode "whitelist"}}selected{{end}}>白名单 · 仅列表内可调用</option>
-          </select>
-        </label>
-        <button class="sm" type="submit">保存模式</button>
-      </form>
-      <p class="hint">白名单为空时谁都不能调用；该列表同时拦截触发器和消息观察。</p>
-
-      {{if .AccessScopes}}
-      <table>
-        <tr><th>会话</th><th class="narrow">操作</th></tr>
-        {{range .AccessScopes}}
-        <tr>
-          <td>{{if .Name}}{{.Name}} {{end}}<span class="muted mono">{{.ID}}</span></td>
-          <td class="actions">
-            <form method="post" action="/plugins/{{$plugin}}/access/scopes/delete">
-              <input type="hidden" name="csrf" value="{{$.CSRF}}">
-              <input type="hidden" name="conversation" value="{{.ID}}">
-              <button class="sm danger" type="submit">移出</button>
-            </form>
-          </td>
-        </tr>
-        {{end}}
-      </table>
-      {{else}}
-      <p class="muted">访问列表为空。</p>
-      {{end}}
-
-      <form method="post" action="/plugins/{{.ID}}/access/scopes" class="inline-form">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <label class="field" style="margin:0;flex:1 1 320px;"><span>加入会话</span>
-          <select name="conversation">
-            <option value="">选择会话</option>
-            {{range $.AccessConvs}}<option value="{{.ID}}">{{.Title}}（{{.ID}}）</option>{{end}}
-          </select>
-        </label>
-        <button class="sm" type="submit">添加</button>
-      </form>
-
-      <h3>宿主服务</h3>
-      <p class="hint">插件在注册时申请宿主服务，由管理员决定。改动即时生效，不需要插件重连。</p>
-      {{if .Capabilities}}
-      <table>
-        <tr><th>宿主服务</th><th class="narrow">风险</th><th class="narrow">状态</th><th class="narrow">操作</th></tr>
-        {{range .Capabilities}}
-        <tr>
-          <td>
-            {{.Description}}
-            <span class="muted mono">{{.Name}}</span>
-          </td>
-          <td class="narrow"><span class="badge {{.RiskClass}}">{{.RiskLabel}}</span></td>
-          <td class="narrow"><span class="badge {{.StateClass}}">{{.StateLabel}}</span></td>
-          <td class="actions">
-            <form method="post" action="/plugins/{{$plugin}}/capabilities">
-              <input type="hidden" name="csrf" value="{{$.CSRF}}">
-              <input type="hidden" name="capability" value="{{.Name}}">
-              <input type="hidden" name="granted" value="{{if .Granted}}0{{else}}1{{end}}">
-              <button class="sm {{if .Granted}}danger{{end}}" type="submit">{{if .Granted}}撤销{{else}}允许{{end}}</button>
-            </form>
-          </td>
-        </tr>
-        {{end}}
-      </table>
-      <form method="post" action="/plugins/{{$plugin}}/capabilities/revoke" style="margin-top:10px;">
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button class="sm danger" type="submit">全部撤销</button>
-      </form>
-      {{else}}
-      <p class="muted">该插件没有申请任何宿主服务。</p>
-      {{end}}
-
-      <h3>设置</h3>
-      {{if or .SettingsFields .SettingsComplex}}
-      <form method="post" action="/plugins/{{$plugin}}/settings" data-settings-form>
-        <input type="hidden" name="csrf" value="{{$.CSRF}}">
-        {{if .SettingsComplex}}
-        {{/* The whole document is submitted as one JSON object in this field;
-             plugin-settings.js keeps it in sync with the nested controls. */}}
-        <input type="hidden" name="settings" value="" data-settings-json>
-        {{end}}
-        {{range .SettingsFields}}
-        <label class="field">
-          <span>{{.Label}}{{if .Secret}} · 密钥{{end}}</span>
-          {{if eq .Kind "boolean"}}
-          <span class="checks"><label><input type="checkbox" name="field.{{.Name}}" data-field-kind="boolean" {{if .Checked}}checked{{end}}> 启用</label></span>
-          {{else if eq .Kind "enum"}}
-          <select name="field.{{.Name}}" data-field-kind="enum">
-            <option value="">（未设置）</option>
-            {{$current := .Value}}{{range .Options}}<option value="{{.}}" {{if eq . $current}}selected{{end}}>{{.}}</option>{{end}}
-          </select>
-          {{else if or (eq .Kind "number") (eq .Kind "integer")}}
-          <input type="number" name="field.{{.Name}}" data-field-kind="{{.Kind}}" value="{{.Value}}"
-                 {{if .Integer}}step="1"{{else}}step="any"{{end}}
-                 {{if .Min}}min="{{.Min}}"{{end}} {{if .Max}}max="{{.Max}}"{{end}}>
-          {{else if .Secret}}
-          <input type="password" name="field.{{.Name}}" data-field-kind="secret" value="" maxlength="{{.MaxLength}}" autocomplete="new-password"
-                 placeholder="{{if .HasValue}}已设置，不显示明文{{else}}尚未设置{{end}}">
-          {{else}}
-          <input type="text" name="field.{{.Name}}" data-field-kind="text" value="{{.Value}}" maxlength="{{.MaxLength}}">
+      <div class="block">
+        <div class="block-head">
+          <h3>宿主服务</h3>
+          <span class="cap">改动即时生效，不需要插件重连</span>
+        </div>
+        {{if .Capabilities}}
+        <div class="table-frame"><table data-live-region="plugin-capabilities" data-live-key="{{$plugin}}">
+          <tr><th>宿主服务</th><th class="narrow">风险</th><th class="narrow">状态</th><th class="narrow">授权</th></tr>
+          {{range .Capabilities}}
+          <tr>
+            <td>
+              {{.Description}}
+              <span class="muted mono">{{.Name}}</span>
+            </td>
+            <td class="narrow"><span class="badge {{.RiskClass}}">{{.RiskLabel}}</span></td>
+            <td class="narrow"><span class="badge {{.StateClass}}">{{.StateLabel}}</span></td>
+            <td class="narrow">
+              {{/* A switch, because the setting is binary and already applies
+                   immediately (one POST per row). It stays a submit button
+                   inside the same form, so the posted body is unchanged:
+                   capability plus the inverse granted value, exactly as the
+                   撤销/允许 button sent. role="switch" makes a screen reader
+                   announce on/off instead of "button". */}}
+              <form method="post" action="/plugins/{{$plugin}}/capabilities">
+                <input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="capability" value="{{.Name}}">
+                <input type="hidden" name="granted" value="{{if .Granted}}0{{else}}1{{end}}">
+                <button class="switch bare" type="submit" role="switch"
+                        aria-checked="{{if .Granted}}true{{else}}false{{end}}"
+                        aria-label="{{.Description}}（{{.Name}}）授权"
+                        title="{{if .Granted}}已允许，点击撤销{{else}}已拒绝，点击允许{{end}}">
+                  <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+                </button>
+              </form>
+            </td>
+          </tr>
           {{end}}
-          {{if .Description}}<span class="hint">{{.Description}}</span>{{end}}
-          {{if and .Secret .HasValue}}<span class="hint">留空提交表示保持不变。</span>{{end}}
-        </label>
+        </table></div>
+        <form method="post" action="/plugins/{{$plugin}}/capabilities/revoke" class="field-row">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="sm danger" type="submit">全部撤销</button>
+          <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+        </form>
+        {{else}}
+        <p class="muted">该插件没有申请任何宿主服务。</p>
         {{end}}
+      </div>
+
+      <div class="block">
+        <div class="block-head">
+          <h3>设置</h3>
+        </div>
+        {{if or .SettingsFields .SettingsComplex}}
+        <form method="post" action="/plugins/{{$plugin}}/settings" data-settings-form class="settings-form">
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          {{if .SettingsComplex}}
+          {{/* The whole document is submitted as one JSON object in this field;
+               plugin-settings.js keeps it in sync with the nested controls. */}}
+          <input type="hidden" name="settings" value="" data-settings-json>
+          {{end}}
+          {{range .SettingsFields}}
+          {{/* The field title is a <label for>, not a wrapping <label>: the
+               boolean control below carries its own label, and a label inside
+               a label is invalid. The id is scoped by plugin id so two open
+               cards cannot produce the same one. */}}
+          <div class="field">
+            <label class="field-label" for="setting-{{$plugin}}-{{.Name}}">{{.Label}}{{if .Secret}} · 密钥{{end}}</label>
+            {{if eq .Kind "boolean"}}
+            {{/* Drawn as a switch, because the setting is binary. It stays a
+                 checkbox inside the settings form: the value is posted when the
+                 whole form is saved, so this must not act on its own. The name,
+                 data-field-kind and checked state are what plugins.js reads.
+                 The visible label is the field title, already announced through
+                 the <label for> above, so the switch itself needs no text of
+                 its own: "启用" next to a field called "启用" read as two
+                 labels. */}}
+            <label class="switch bare"><input type="checkbox" role="switch" class="switch-input" id="setting-{{$plugin}}-{{.Name}}" name="field.{{.Name}}" data-field-kind="boolean" {{if .Checked}}checked{{end}}><span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span></label>
+            {{else if eq .Kind "enum"}}
+            <select id="setting-{{$plugin}}-{{.Name}}" name="field.{{.Name}}" data-field-kind="enum">
+              <option value="">（未设置）</option>
+              {{$current := .Value}}{{range .Options}}<option value="{{.}}" {{if eq . $current}}selected{{end}}>{{.}}</option>{{end}}
+            </select>
+            {{else if or (eq .Kind "number") (eq .Kind "integer")}}
+            <input type="number" id="setting-{{$plugin}}-{{.Name}}" name="field.{{.Name}}" data-field-kind="{{.Kind}}" value="{{.Value}}"
+                   {{if .Integer}}step="1"{{else}}step="any"{{end}}
+                   {{if .Min}}min="{{.Min}}"{{end}} {{if .Max}}max="{{.Max}}"{{end}}>
+            {{else if .Secret}}
+            <input type="password" id="setting-{{$plugin}}-{{.Name}}" name="field.{{.Name}}" data-field-kind="secret" value="" maxlength="{{.MaxLength}}" autocomplete="new-password"
+                   placeholder="{{if .HasValue}}已设置，不显示明文{{else}}尚未设置{{end}}">
+            {{else}}
+            <input type="text" id="setting-{{$plugin}}-{{.Name}}" name="field.{{.Name}}" data-field-kind="text" value="{{.Value}}" maxlength="{{.MaxLength}}">
+            {{end}}
+            {{if .Description}}<span class="hint">{{.Description}}</span>{{end}}
+            {{if and .Secret .HasValue}}<span class="hint">留空提交表示保持不变。</span>{{end}}
+          </div>
+          {{end}}
         {{range .SettingsComplex}}
         {{if .Unsupported}}
         <p class="entity-note">{{.Label}}：这个字段在嵌套结构里声明了密钥，本轮不支持编辑，保存时保持原值。</p>
         {{else}}
         <fieldset class="complex-field" data-complex data-complex-name="{{.Name}}" data-complex-kind="{{.Kind}}">
           <legend>{{.Label}} <span class="muted mono">{{.Name}}</span> <span class="badge muted">{{if eq .Kind "array"}}列表{{else}}对象{{end}}</span></legend>
-          {{if .Description}}<p class="hint" style="margin-top:0;">{{.Description}}</p>{{end}}
+          {{if .Description}}<p class="hint mt-0">{{.Description}}</p>{{end}}
           {{/* The schema and the current value travel as JSON in data
                attributes, the same way the login QR code does: html/template
                escapes them as attribute text, and the browser hands the
@@ -324,7 +398,7 @@
           </div>
           <div data-complex-rows></div>
           <div data-complex-raw hidden>
-            <label class="field" style="margin-top:8px;">
+            <label class="field mt-2">
               <span>{{.Label}}（JSON）</span>
               <textarea data-complex-textarea spellcheck="false" autocomplete="off" rows="8"></textarea>
             </label>
@@ -335,7 +409,10 @@
         {{end}}
         {{end}}
         <p class="hint" data-settings-error hidden></p>
-        <button class="sm" type="submit">保存设置</button>
+        <div class="field-row">
+          <button class="sm" type="submit">保存设置</button>
+          <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
+        </div>
       </form>
       {{if .SettingsUnsupported}}
       <p class="entity-note">该字段类型暂不支持：{{range $index, $name := .SettingsUnsupported}}{{if $index}}、{{end}}{{$name}}{{end}}。</p>
@@ -348,20 +425,69 @@
       <p class="muted">该插件没有声明设置项。</p>
       {{end}}
       {{range .SettingsFields}}{{if and .Secret .HasValue}}
-      <form method="post" action="/plugins/{{$plugin}}/settings/clear" class="inline-form">
+      <form method="post" action="/plugins/{{$plugin}}/settings/clear" class="field-row">
         <input type="hidden" name="csrf" value="{{$.CSRF}}">
         <input type="hidden" name="field" value="{{.Name}}">
         <button class="sm danger" type="submit">清除 {{.Label}}</button>
+        <span class="save-hint" data-save-hint role="status" aria-live="polite"></span>
       </form>
       {{end}}{{end}}
+      </div>
+
+      {{if .Services}}
+      <div class="block">
+        <div class="block-head"><h3>服务页面</h3></div>
+        <div class="chips">
+          {{range .Services}}<a class="chip accent" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}
+        </div>
+      </div>
+      {{end}}
+
+      <div class="block">
+        <div class="block-head">
+          <h3>工具（{{len .Tools}}）</h3>
+        </div>
+        {{if .Tools}}
+        <p class="hint">工具以当前管理员身份调用，不受插件会话名单限制。参数按插件的 inputSchema 校验，结果来自管理员端点 <code>POST /api/plugins/{id}/tools/{name}/invoke</code>；审计记 <code>tool.call</code>，只记工具名和 schema，不记参数值。</p>
+        <input type="hidden" data-tool-csrf value="{{$.CSRF}}">
+        <div class="tool-list">
+          {{range .Tools}}
+          <details class="tool-invoke" data-tool-plugin="{{$plugin}}" data-tool-name="{{.Name}}" data-tool-schema="{{.InputSchema}}">
+            <summary>
+              <span class="entity-title">
+                <strong class="mono">{{.Name}}</strong>
+                {{if .Description}}<span class="muted">{{.Description}}</span>{{end}}
+              </span>
+              <span class="entity-meta"><span class="hint" data-tool-summary></span></span>
+            </summary>
+            <div class="tool-body">
+              <div data-tool-editor></div>
+              <div class="row mt-3">
+                <button class="sm primary" type="button" data-tool-run>调用</button>
+                <button class="sm ghost" type="button" data-tool-reset hidden>重置</button>
+                <span class="hint" data-tool-status></span>
+              </div>
+              <div class="tool-output" data-tool-output hidden>
+                <h4 data-tool-output-title>结果</h4>
+                <pre class="tool-result" data-tool-result></pre>
+                <p class="hint" data-tool-error hidden></p>
+              </div>
+            </div>
+          </details>
+          {{end}}
+        </div>
+        {{else}}
+        <p class="muted">该插件没有声明工具。</p>
+        {{end}}
+      </div>
 
       <details class="section danger">
         <summary>卸载插件</summary>
         <p class="hint">卸载会删除这个插件在宿主里的全部记录：宿主服务授权、数据权限、会话名单、已保存的设置和安装记录。<strong>消息、会话、联系人和审计历史属于全局数据，不会被动。</strong>插件的私有数据目录按下面选的方式处置。</p>
-        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-uninstall-form="{{$plugin}}" data-plugin-name="{{.DisplayName}}">
+        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-live-off data-uninstall-form="{{$plugin}}" data-plugin-name="{{.DisplayName}}">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <fieldset style="border:0;padding:0;margin:0;">
-            <legend class="hint" style="margin-bottom:8px;">插件数据目录</legend>
+          <fieldset class="fieldset-plain">
+            <legend class="hint mb-2">插件数据目录</legend>
             <div class="choice-list">
               <label class="choice">
                 <input type="radio" name="data" value="keep" checked>
@@ -384,63 +510,27 @@
             </div>
           </fieldset>
           <div class="uninstall-confirm" data-uninstall-confirm hidden>
-            <label class="field" style="margin-top:12px;">
+            <label class="field mt-3">
               <span>已选择清除：请输入插件 ID <code>{{$plugin}}</code> 确认</span>
               <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
                      data-uninstall-input placeholder="{{$plugin}}">
             </label>
           </div>
-          <p class="hint" style="margin-top:12px;">插件在线时会先请求它退出；插件没有在超时时间内退出，卸载会中止，数据不会被删除。请先确认插件进程能正常退出。</p>
+          <p class="hint mt-3">插件在线时会先请求它退出；插件没有在超时时间内退出，卸载会中止，数据不会被删除。请先确认插件进程能正常退出。</p>
           <button class="sm danger" type="submit" data-uninstall-submit>卸载插件</button>
           <p class="hint">结果会显示在页面顶部；失败时插件记录和数据保持原样。</p>
         </form>
       </details>
 
-      {{if .Services}}
-      <h3>服务页面</h3>
-      <div class="chips">
-        {{range .Services}}<a class="chip accent" href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>{{end}}
-      </div>
-      {{end}}
-
-      <h3>工具（{{len .Tools}}）</h3>
-      {{if .Tools}}
-      <p class="hint" style="margin-top:-6px;">工具以当前管理员身份调用，不受插件会话名单限制。参数按插件的 inputSchema 校验，结果来自管理员端点 <code>POST /api/plugins/{id}/tools/{name}/invoke</code>；审计记 <code>tool.call</code>，只记工具名和 schema，不记参数值。</p>
-      <input type="hidden" data-tool-csrf value="{{$.CSRF}}">
-      <div class="tool-list">
-        {{range .Tools}}
-        <details class="tool-invoke" data-tool-plugin="{{$plugin}}" data-tool-name="{{.Name}}" data-tool-schema="{{.InputSchema}}">
-          <summary>
-            <span class="entity-title">
-              <strong class="mono">{{.Name}}</strong>
-              {{if .Description}}<span class="muted">{{.Description}}</span>{{end}}
-            </span>
-            <span class="entity-meta"><span class="hint" data-tool-summary></span></span>
-          </summary>
-          <div class="tool-body">
-            <div data-tool-editor></div>
-            <div class="row" style="margin-top:10px;align-items:center;">
-              <button class="sm primary" type="button" data-tool-run>调用</button>
-              <button class="sm ghost" type="button" data-tool-reset hidden>重置</button>
-              <span class="hint" data-tool-status></span>
-            </div>
-            <div class="tool-output" data-tool-output hidden>
-              <h4 data-tool-output-title>结果</h4>
-              <pre class="tool-result" data-tool-result></pre>
-              <p class="hint" data-tool-error hidden></p>
-            </div>
-          </div>
-        </details>
-        {{end}}
-      </div>
-      {{else}}
-      <p class="muted">该插件没有声明工具。</p>
-      {{end}}
-
-      {{if .HasSettings}}
-      <p class="entity-note" style="margin-top:14px;">设置表单由清单里的 settings.schema 生成。</p>
-      {{end}}
       <p class="entity-note">宿主最多 5 秒内应用访问变更。</p>
+      {{else}}
+      <div class="card">
+        <div class="empty">
+          <strong>进程已启动，等待注册</strong>
+          插件通过扩展协议注册后，这里会显示触发器、数据权限、设置和工具；通常只需要几秒。
+        </div>
+      </div>
+      {{end}}
     </div>
   </details>
   {{end}}
@@ -454,8 +544,11 @@
 </div>
 {{end}}
 
-<h2 class="section-title">已安装（离线记录）</h2>
-<p class="hint" style="margin-top:-6px;">宿主已经安装、但当前没有在线会话的插件包。启动由本机 runner 完成；runner 不可用时只能手动启动插件进程。</p>
+<div class="section-head">
+  <h2 class="section-title">已安装（离线记录）</h2>
+  <span class="section-note">{{if .PluginRunnerAvailable}}运行状态每 5 秒自动刷新{{else}}本机 runner 不可用{{end}}</span>
+</div>
+<p class="hint">宿主已经安装、但当前没有在线会话的插件包。启动由本机 runner 完成；runner 不可用时只能手动启动插件进程。</p>
 {{if .PluginInstalls}}
 <div class="entity-list">
   {{range .PluginInstalls}}{{$plugin := .ID}}
@@ -473,27 +566,41 @@
       </span>
     </summary>
     <div class="entity-body">
-      <table>
-        <tr><th class="narrow">项目</th><th>值</th></tr>
-        <tr><td class="narrow">安装版本</td><td class="mono">{{.Version}}</td></tr>
-        <tr><td class="narrow">运行时</td><td>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</td></tr>
-        <tr><td class="narrow">安装时间</td><td class="mono">{{if not .InstalledAt.IsZero}}{{timefmt .InstalledAt}}{{else}}—{{end}}</td></tr>
-      </table>
+      <dl class="facts">
+        <dt>安装版本</dt><dd class="mono">{{.Version}}</dd>
+        <dt>运行时</dt><dd>{{if eq .Runtime "script"}}<span class="chip accent">脚本 · JS</span> <span class="muted">在宿主内的 goja 沙箱里运行</span>{{else}}原生进程{{end}}</dd>
+        <dt>开机自启</dt><dd>{{if .Autostart}}是{{else}}否{{end}}</dd>
+        <dt>安装时间</dt><dd class="mono">{{if not .InstalledAt.IsZero}}{{timefmt .InstalledAt}}{{else}}—{{end}}</dd>
+      </dl>
       <div class="lifecycle-bar">
-        <form method="post" action="/plugins/{{$plugin}}/start">
+        <form method="post" action="/plugins/{{$plugin}}/start" data-live-off>
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="sm" type="submit" {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动插件进程"{{end}}>启动</button>
+          <button class="switch run-switch" type="submit" role="switch" aria-checked="false"
+                  {{if not .CanStart}}disabled title="需要本机 runner 才能启动，请手动启动插件进程"{{end}}
+                  aria-label="启动插件 {{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">已停止<span class="switch-state">点按启动</span></span>
+          </button>
         </form>
-        {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
+        <form method="post" action="/plugins/{{$plugin}}/autostart" data-live-off>
+          <input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="hidden" name="autostart" value="{{if .Autostart}}0{{else}}1{{end}}">
+          <button class="switch" type="submit" role="switch" aria-checked="{{if .Autostart}}true{{else}}false{{end}}" aria-label="开机自启">
+            <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+            <span class="switch-label">开机自启<span class="switch-state">{{if .Autostart}}已开启{{else}}已关闭{{end}}</span></span>
+          </button>
+        </form>
+        <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}" data-log-open-source="plugin:{{$plugin}}">查看日志</a>
       </div>
+      {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线插件不显示宿主服务、数据权限和设置；这些在插件注册上线后按插件 ID 合并显示在“在线会话”里。权限决定保存在宿主，插件下次注册时沿用。</p>
       <details class="section danger">
         <summary>卸载插件</summary>
         <p class="hint">卸载会删除这个插件在宿主里的全部记录：宿主服务授权、数据权限、会话名单、已保存的设置和安装记录。<strong>消息、会话、联系人和审计历史属于全局数据，不会被动。</strong>插件的私有数据目录按下面选的方式处置。</p>
-        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-uninstall-form="{{$plugin}}" data-plugin-name="{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
+        <form method="post" action="/plugins/{{$plugin}}/uninstall" data-live-off data-uninstall-form="{{$plugin}}" data-plugin-name="{{if .DisplayName}}{{.DisplayName}}{{else}}{{.ID}}{{end}}">
           <input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <fieldset style="border:0;padding:0;margin:0;">
-            <legend class="hint" style="margin-bottom:8px;">插件数据目录</legend>
+          <fieldset class="fieldset-plain">
+            <legend class="hint mb-2">插件数据目录</legend>
             <div class="choice-list">
               <label class="choice">
                 <input type="radio" name="data" value="keep" checked>
@@ -516,13 +623,13 @@
             </div>
           </fieldset>
           <div class="uninstall-confirm" data-uninstall-confirm hidden>
-            <label class="field" style="margin-top:12px;">
+            <label class="field mt-3">
               <span>已选择清除：请输入插件 ID <code>{{$plugin}}</code> 确认</span>
               <input type="text" name="confirm" value="" autocomplete="off" spellcheck="false"
                      data-uninstall-input placeholder="{{$plugin}}">
             </label>
           </div>
-          <p class="hint" style="margin-top:12px;">插件离线时不会等待它退出，直接处理记录和数据目录。</p>
+          <p class="hint mt-3">插件离线时不会等待它退出，直接处理记录和数据目录。</p>
           <button class="sm danger" type="submit" data-uninstall-submit>卸载插件</button>
           <p class="hint">结果会显示在页面顶部；失败时插件记录和数据保持原样。</p>
         </form>
@@ -540,6 +647,8 @@
 </div>
 {{end}}
 </div>
+<script src="/assets/combo.js?v={{.Version}}" defer></script>
+<script src="/assets/settle.js?v={{.Version}}" defer></script>
 <script src="/assets/plugins.js?v={{.Version}}" defer></script>
 <script src="/assets/tools.js?v={{.Version}}" defer></script>
 <script src="/assets/install.js?v={{.Version}}" defer></script>

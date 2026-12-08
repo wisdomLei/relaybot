@@ -126,20 +126,36 @@
 
   // ---- editors -------------------------------------------------------------
 
-  function buildForm(schema) {
+  function buildForm(schema, idPrefix) {
     var form = el("div");
     var required = requiredSet(schema);
     var controls = [];
+    // Ids have to be unique per page, and several tools (each with its own
+    // editor) can declare an argument of the same name.
+    var serial = 0;
 
     properties(schema).forEach(function (entry) {
       var kind = typeOf(entry.schema);
-      var field = el("label", "field");
-      field.appendChild(el("span", null, entry.name + (required[entry.name] ? " *" : "")));
+      var name = entry.name + (required[entry.name] ? " *" : "");
+      var id = idPrefix + "-arg-" + (serial++);
+      // A boolean argument is a switch, so it carries its own label and the
+      // field wrapper becomes a div: a label inside a label is invalid.
+      var field = el(kind === "boolean" ? "div" : "label", "field");
+      field.appendChild(el(kind === "boolean" ? "label" : "span",
+        kind === "boolean" ? "field-label" : null, name));
+      if (kind === "boolean") {
+        field.lastChild.setAttribute("for", id);
+      }
 
       var control;
       if (kind === "boolean") {
         control = el("input");
         control.type = "checkbox";
+        control.id = id;
+        // role=switch makes a screen reader announce on/off rather than
+        // "checked"; the value is still read from control.checked below.
+        control.setAttribute("role", "switch");
+        control.className = "switch-input";
         if (entry.schema.default === true) {
           control.checked = true;
         }
@@ -167,7 +183,20 @@
         }
       }
       control.setAttribute("data-tool-field", entry.name);
-      field.appendChild(control);
+      if (kind === "boolean") {
+        // The track and thumb are the visual switch; the checkbox stays the
+        // control the form reads. aria-hidden so a screen reader hears only
+        // the labelled checkbox.
+        var track = el("span", "switch-track");
+        track.setAttribute("aria-hidden", "true");
+        track.appendChild(el("span", "switch-thumb"));
+        var wrap = el("label", "switch");
+        wrap.appendChild(control);
+        wrap.appendChild(track);
+        field.appendChild(wrap);
+      } else {
+        field.appendChild(control);
+      }
       if (typeof entry.schema.description === "string" && entry.schema.description) {
         field.appendChild(el("span", "hint", entry.schema.description));
       }
@@ -397,14 +426,18 @@
 
   // ---- wiring --------------------------------------------------------------
 
-  Array.prototype.forEach.call(document.querySelectorAll("details.tool-invoke"), function (block) {
+  Array.prototype.forEach.call(document.querySelectorAll("details.tool-invoke"), function (block, index) {
     var schema = parseJSON(block.getAttribute("data-tool-schema"));
     var host = block.querySelector("[data-tool-editor]");
     var reset = block.querySelector("[data-tool-reset]");
+    // Scoped by block index: plugin id and tool name come from the page and
+    // are not guaranteed to be safe in an id, and two tools may share an
+    // argument name.
+    var idPrefix = "tool-" + index;
 
     function mount() {
       host.textContent = "";
-      block._editor = isFlat(schema) ? buildForm(schema) : buildJSON(schema);
+      block._editor = isFlat(schema) ? buildForm(schema, idPrefix) : buildJSON(schema);
       host.appendChild(block._editor.element);
     }
 

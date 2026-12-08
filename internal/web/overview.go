@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"sort"
 
 	"relaybot/channel"
 	"relaybot/internal/store"
@@ -33,9 +34,14 @@ func (s *Server) handleStatusAPI(w http.ResponseWriter, r *http.Request, session
 	plugins := s.pluginViews()
 	// 面板把安装记录合并进在线卡片；轮询接口必须给出同样的
 	// installed/managed 口径，否则同一实例在面板上「已安装 · 托管」、
-	// 在 /api/status 里却是外部进程。
-	_ = s.loadAdapterInstalls(r.Context(), adapters)
-	_ = s.loadPluginInstalls(r.Context(), plugins)
+	// 在 /api/status 里却是外部进程。刚刚启动、尚未注册的进程也要一并上报，
+	// 否则轮询看不到它。
+	_, adapterStarting := s.loadAdapterInstalls(r.Context(), adapters)
+	adapters = append(adapters, adapterStarting...)
+	sort.Slice(adapters, func(i, j int) bool { return adapters[i].ID < adapters[j].ID })
+	_, pluginStarting := s.loadPluginInstalls(r.Context(), plugins)
+	plugins = append(plugins, pluginStarting...)
+	sort.Slice(plugins, func(i, j int) bool { return plugins[i].ID < plugins[j].ID })
 	// The status payload carries the same scope fields as the plugins page;
 	// without this the polling clients see empty dataScope/sendScope even when
 	// the host has an access row.

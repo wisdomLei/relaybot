@@ -11,8 +11,6 @@
 (function () {
   "use strict";
 
-  var LOG_POLL_MS = 5000;
-
   function pluginName(form) {
     return form.getAttribute("data-plugin-name") || form.getAttribute("data-uninstall-form") || "";
   }
@@ -88,59 +86,6 @@
     );
   }
 
-  // ---- runner log viewer ---------------------------------------------------
-  function logPanel(id) {
-    return document.querySelector("[data-plugin-log='" + id + "']");
-  }
-
-  function loadLog(id) {
-    var panel = logPanel(id);
-    if (!panel || panel.hidden) {
-      return;
-    }
-    var view = panel.querySelector("[data-plugin-log-view]");
-    var status = panel.querySelector("[data-plugin-log-status]");
-    var tail = panel.querySelector("[data-plugin-log-tail]");
-    var lines = tail ? Number(tail.value) || 200 : 200;
-    fetch("/plugins/" + encodeURIComponent(id) + "/logs?tail=" + lines, {
-      credentials: "same-origin",
-      headers: { Accept: "text/plain" }
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().then(function (text) {
-          throw new Error(text.trim() || ("HTTP " + response.status));
-        });
-      }
-      return response.text();
-    }).then(function (text) {
-      // The runner log is plain text from a plugin process: it is only ever
-      // placed as a text node, never parsed as markup.
-      view.textContent = text.trim() ? text : "（暂无日志）";
-      if (status) {
-        status.textContent = "已更新";
-      }
-      if (panel.querySelector("[data-plugin-log-follow]").checked) {
-        view.scrollTop = view.scrollHeight;
-      }
-    }).catch(function (error) {
-      if (status) {
-        status.textContent = "读取失败：" + (error && error.message ? error.message : "未知错误");
-      }
-    });
-  }
-
-  function toggleLog(id, button) {
-    var panel = logPanel(id);
-    if (!panel) {
-      return;
-    }
-    panel.hidden = !panel.hidden;
-    button.setAttribute("aria-expanded", panel.hidden ? "false" : "true");
-    if (!panel.hidden) {
-      loadLog(id);
-    }
-  }
-
   // ---- wiring --------------------------------------------------------------
   document.addEventListener("submit", function (event) {
     var form = event.target;
@@ -172,30 +117,7 @@
     }
   });
 
-  document.addEventListener("click", function (event) {
-    var toggle = event.target.closest("[data-plugin-log-toggle]");
-    if (toggle) {
-      toggleLog(toggle.getAttribute("data-plugin-log-toggle"), toggle);
-      return;
-    }
-    var refresh = event.target.closest("[data-plugin-log-refresh]");
-    if (refresh) {
-      loadLog(refresh.getAttribute("data-plugin-log-refresh"));
-    }
-  });
-
   Array.prototype.forEach.call(document.querySelectorAll("[data-uninstall-form]"), syncUninstall);
-
-  window.setInterval(function () {
-    if (document.visibilityState !== "visible") {
-      return;
-    }
-    Array.prototype.forEach.call(document.querySelectorAll("[data-plugin-log]"), function (panel) {
-      if (!panel.hidden && panel.querySelector("[data-plugin-log-follow]").checked) {
-        loadLog(panel.getAttribute("data-plugin-log"));
-      }
-    });
-  }, LOG_POLL_MS);
 
 
   // ==== settings: arrays and nested objects ============================

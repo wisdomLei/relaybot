@@ -34,6 +34,26 @@ type StartRequest struct {
 	Limits      pluginpkg.Limits      `json:"limits,omitempty"`
 	Permissions pluginpkg.Permissions `json:"permissions,omitempty"`
 	Manifest    []byte                `json:"manifest,omitempty"`
+
+	// Guard is optional. The runner applies it before launching a process so a
+	// leftover instance from an earlier host/runner generation cannot run at
+	// the same time and fight over registration or a fixed port.
+	Guard *GuardSpec `json:"guard,omitempty"`
+}
+
+// GuardSpec describes stale instances that must be gone before a process
+// starts. The host fills it from the installation record; the runner only ever
+// kills processes that match these hints.
+type GuardSpec struct {
+	// Paths are exact executable paths (the entry and its private executables).
+	Paths []string `json:"paths,omitempty"`
+	// Root and Names match an executable below Root whose base name is listed,
+	// which catches leftovers from an older installed version directory.
+	Root  string   `json:"root,omitempty"`
+	Names []string `json:"names,omitempty"`
+	// Ports are fixed TCP ports the package needs. The runner refuses to start
+	// when one is already listening instead of letting two instances conflict.
+	Ports []string `json:"ports,omitempty"`
 }
 
 // Status is the runner's process view.
