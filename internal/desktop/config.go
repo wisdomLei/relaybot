@@ -12,35 +12,35 @@
 package desktop
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
+
+	"github.com/wisdomLei/relaybot/internal/config"
 )
 
 const (
 	// ConfigFileName is the desktop configuration file next to the executable.
-	ConfigFileName = "relaybot.json"
+	ConfigFileName = config.ConfigFileName
 	// DefaultDataDir is the config value when data_dir is absent.
-	DefaultDataDir = "data"
+	DefaultDataDir = config.DefaultDataDir
 	// DefaultLogDir is the config value when log_dir is absent.
-	DefaultLogDir = "logs"
+	DefaultLogDir = config.DefaultLogDir
 	// DefaultListen is the default loopback panel address.
-	DefaultListen = "127.0.0.1:8090"
+	DefaultListen = config.DefaultListenAddr
 	// ListenAuto asks the host to pick the first free loopback port.
-	ListenAuto = "auto"
+	ListenAuto = config.AutoListenAddr
 )
 
-// Config mirrors relaybot.json. Unknown fields written by the host are
-// preserved when the desktop shell rewrites the file.
+// Config is the desktop shell's view of relaybot.json. The key names and the
+// file encoding live in internal/config; this type stays the shell's exported
+// shape so existing callers and tests keep working.
 type Config struct {
-	DataDir string `json:"data_dir"`
-	Listen  string `json:"listen"`
-	LogDir  string `json:"log_dir"`
+	DataDir string
+	Listen  string
+	LogDir  string
 }
 
 // DefaultConfig returns the config used when relaybot.json does not exist.
@@ -119,127 +119,87 @@ func StorePath(root, absolute string) string {
 	return rel
 }
 
-// LoadConfig reads relaybot.json. The boolean reports whether the file
-// existed. A missing file is not an error and yields defaults.
+// LoadConfig reads relaybot.json next to root. The boolean reports whether the
+// file existed. A missing file is not an error and yields defaults.
 func LoadConfig(root string) (Config, bool, error) {
-	path := filepath.Join(root, ConfigFileName)
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return DefaultConfig(), false, nil
-	}
+	return LoadConfigFile(filepath.Join(root, ConfigFileName))
+}
+
+// LoadConfigFile reads relaybot.json at path, which need not be next to the
+// install root. Parsing, defaults, and the listen check are shared with the
+// host through internal/config.
+func LoadConfigFile(path string) (Config, bool, error) {
+	document, exists, err := config.ReadFileDocument(path, false)
 	if err != nil {
-		return Config{}, false, fmt.Errorf("read %s: %w", path, err)
+		return Config{}, exists, err
 	}
-	cfg := DefaultConfig()
-	fields := map[string]json.RawMessage{}
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return Config{}, true, fmt.Errorf("parse %s: %w", path, err)
+	cfg := Config{}
+	if document.Values.DataDir != nil {
+		cfg.DataDir = *document.Values.DataDir
 	}
-	for key, target := range map[string]*string{
-		"data_dir": &cfg.DataDir,
-		"listen":   &cfg.Listen,
-		"log_dir":  &cfg.LogDir,
-	} {
-		value, ok := fields[key]
-		if !ok {
-			continue
-		}
-		if err := json.Unmarshal(value, target); err != nil {
-			return Config{}, true, fmt.Errorf("%s: field %q must be a string: %w", path, key, err)
-		}
+	if document.Values.Listen != nil {
+		cfg.Listen = *document.Values.Listen
+	}
+	if document.Values.LogDir != nil {
+		cfg.LogDir = *document.Values.LogDir
 	}
 	cfg = cfg.Normalize()
 	if err := ValidateListen(cfg.Listen); err != nil {
-		return Config{}, true, fmt.Errorf("%s: %w", path, err)
+		return Config{}, exists, fmt.Errorf("%s: %w", path, err)
 	}
-	return cfg, true, nil
+	return cfg, exists, nil
 }
 
-// SaveConfig writes relaybot.json atomically and preserves unknown fields.
+// SaveConfig writes relaybot.json next to root atomically and preserves
+// unknown fields.
 func SaveConfig(root string, cfg Config) error {
+	return SaveConfigFile(filepath.Join(root, ConfigFileName), cfg)
+}
+
+// SaveConfigFile writes relaybot.json at path atomically. The existing file is
+// loaded as a raw document first, so keys this build does not know about are
+// written back unchanged. A file that exists but is not valid JSON is replaced
+// rather than blocking the save (the historical desktop behavior).
+func SaveConfigFile(path string, cfg Config) error {
 	cfg = cfg.Normalize()
 	if err := ValidateListen(cfg.Listen); err != nil {
 		return err
 	}
-	path := filepath.Join(root, ConfigFileName)
-	fields := map[string]json.RawMessage{}
-	if raw, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(raw, &fields)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("read existing %s: %w", path, err)
-	}
-	if fields == nil {
-		fields = map[string]json.RawMessage{}
-	}
-	for key, value := range map[string]string{
-		"data_dir": cfg.DataDir,
-		"listen":   cfg.Listen,
-		"log_dir":  cfg.LogDir,
-	} {
-		encoded, err := json.Marshal(value)
-		if err != nil {
+	raw, _, err := config.ReadRawDocument(path, false)
+	if err != nil {
+		if !errors.Is(err, config.ErrMalformedFile) {
 			return err
 		}
-		fields[key] = encoded
+		// Keep the historical behavior: an unparsable relaybot.json is
+		// replaced instead of blocking the save.
+		raw = nil
 	}
-	data, err := json.MarshalIndent(fields, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode %s: %w", path, err)
-	}
-	data = append(data, '\n')
-	return writeFileAtomic(path, data, 0o600)
+	return config.WriteFileDocument(config.FileDocument{Path: path, Raw: raw}, config.FileConfig{
+		DataDir: &cfg.DataDir,
+		Listen:  &cfg.Listen,
+		LogDir:  &cfg.LogDir,
+	})
 }
 
 // IsAutoListen reports whether listen asks the host to pick a port.
 func IsAutoListen(listen string) bool {
-	return strings.EqualFold(strings.TrimSpace(listen), ListenAuto)
+	return config.IsAutoListen(listen)
 }
 
-// ValidateListen accepts "auto" or an explicit loopback host:port.
+// ValidateListen accepts "auto" or an explicit loopback host:port. It is the
+// same check the host applies to relaybot.json's listen field.
 func ValidateListen(listen string) error {
-	listen = strings.TrimSpace(listen)
-	if listen == "" {
-		return errors.New("listen must not be empty")
-	}
-	if IsAutoListen(listen) {
-		return nil
-	}
-	host, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return fmt.Errorf("listen %q must be host:port or %q: %w", listen, ListenAuto, err)
-	}
-	if strings.TrimSpace(host) == "" {
-		return fmt.Errorf("listen %q must name a loopback address, not every interface", listen)
-	}
-	if !isLoopbackHost(host) {
-		return fmt.Errorf("listen %q must use a loopback address", listen)
-	}
-	number, err := strconv.Atoi(port)
-	if err != nil || number < 1 || number > 65535 {
-		return fmt.Errorf("listen %q has an invalid port", listen)
-	}
-	return nil
+	return config.ValidateListenAddress(listen)
 }
 
 // ListenPort extracts the numeric port from an explicit listen address.
 func ListenPort(listen string) (int, error) {
-	if IsAutoListen(listen) {
-		return 0, errors.New("listen is auto; the port is chosen by the host")
-	}
-	if err := ValidateListen(listen); err != nil {
-		return 0, err
-	}
-	_, port, _ := net.SplitHostPort(strings.TrimSpace(listen))
-	number, _ := strconv.Atoi(port)
-	return number, nil
+	return config.ListenPort(listen)
 }
 
 // ListenFromPort builds a loopback listen value from a port number.
 func ListenFromPort(port int) (string, error) {
-	if port < 1 || port > 65535 {
-		return "", fmt.Errorf("port %d is outside 1-65535", port)
-	}
-	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+	return config.ListenFromPort(port)
 }
 
 // CheckListenAvailable reports whether an explicit listen address can be
@@ -257,13 +217,4 @@ func CheckListenAvailable(listen string) error {
 		return fmt.Errorf("listen address %s is not available (port busy or blocked): %w", listen, err)
 	}
 	return listener.Close()
-}
-
-func isLoopbackHost(host string) bool {
-	host = strings.Trim(host, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }

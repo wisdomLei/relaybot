@@ -33,7 +33,7 @@ func newSession(spec runtimeSpec, cfg Config, logger *slog.Logger) *sessionState
 	return &sessionState{
 		spec:   spec,
 		cfg:    cfg,
-		layout: LayoutFor(spec.root, cfg),
+		layout: spec.layoutFor(cfg),
 		logger: logger,
 	}
 }
@@ -122,12 +122,12 @@ func (s *sessionState) start(ctx context.Context) error {
 	if IsAutoListen(s.cfg.Listen) {
 		// Persist the host-chosen address so the next launch is stable.
 		s.cfg.Listen = runtime.Listen
-		if err := SaveConfig(s.spec.root, s.cfg); err != nil {
+		if err := SaveConfigFile(s.spec.configFile(), s.cfg); err != nil {
 			s.logger.Warn("persist auto-selected listen address", "listen", runtime.Listen, "error", err)
 		} else {
 			s.logger.Info("persisted auto-selected listen address", "listen", runtime.Listen)
 		}
-		s.layout = LayoutFor(s.spec.root, s.cfg)
+		s.layout = s.spec.layoutFor(s.cfg)
 	}
 
 	target, err := resolveStartURL(ctx, s.layout, runtime)

@@ -99,13 +99,23 @@ func renderConfigPage(w http.ResponseWriter, data configPageData) {
 	}
 }
 
+// defaultListenPort is the numeric form of DefaultListen, so the pages'
+// fallbacks stay in step with internal/config instead of repeating the number.
+var defaultListenPort = func() int {
+	port, err := ListenPort(DefaultListen)
+	if err != nil {
+		return 0
+	}
+	return port
+}()
+
 func portFromListen(listen string) (int, bool) {
 	if IsAutoListen(listen) {
-		return 8090, true
+		return defaultListenPort, true
 	}
 	port, err := ListenPort(listen)
 	if err != nil {
-		return 8090, false
+		return defaultListenPort, false
 	}
 	return port, false
 }

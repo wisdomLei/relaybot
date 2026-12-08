@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	hostconfig "github.com/wisdomLei/relaybot/internal/config"
 )
 
 // PortSettingsOptions configures the tray-driven port settings page.
@@ -136,7 +138,11 @@ func (s *PortSettings) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	listen := ListenAuto
 	if !auto {
 		parsed, err := parsePort(strings.TrimSpace(r.FormValue("port")))
-		if err != nil || parsed < 1 || parsed > 65535 {
+		if err != nil {
+			s.renderError(w, r, "端口必须是 1 到 65535 之间的整数")
+			return
+		}
+		if err := hostconfig.ValidatePort(parsed); err != nil {
 			s.renderError(w, r, "端口必须是 1 到 65535 之间的整数")
 			return
 		}
@@ -161,7 +167,7 @@ func (s *PortSettings) handleSubmit(w http.ResponseWriter, r *http.Request) {
 
 func (s *PortSettings) renderError(w http.ResponseWriter, r *http.Request, message string) {
 	auto := strings.EqualFold(r.FormValue("mode"), "auto")
-	port := 8090
+	port := defaultListenPort
 	if entered, err := parsePort(strings.TrimSpace(r.FormValue("port"))); err == nil && entered > 0 {
 		port = entered
 	}

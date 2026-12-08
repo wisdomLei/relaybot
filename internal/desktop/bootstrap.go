@@ -10,18 +10,25 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	hostconfig "github.com/wisdomLei/relaybot/internal/config"
 )
 
 // BootstrapOptions configures the one-time first-run wizard.
 type BootstrapOptions struct {
-	Root   string
-	Layout Layout
-	Config Config
-	Logger *slog.Logger
+	Root string
+	// ConfigPath is the relaybot.json the wizard writes. It defaults to
+	// <Root>/relaybot.json; relative data-directory input is resolved against
+	// the config file's directory.
+	ConfigPath string
+	Layout     Layout
+	Config     Config
+	Logger     *slog.Logger
 }
 
 type bootstrapReady struct {
@@ -51,9 +58,14 @@ type Bootstrap struct {
 // NewBootstrap starts the loopback wizard immediately.
 func NewBootstrap(opts BootstrapOptions) (*Bootstrap, error) {
 	opts.Config = opts.Config.Normalize()
-	if opts.Layout.Root == "" {
-		opts.Layout = LayoutFor(opts.Root, opts.Config)
+	if opts.ConfigPath == "" {
+		opts.ConfigPath = filepath.Join(opts.Root, ConfigFileName)
 	}
+	if opts.Layout.Root == "" {
+		opts.Layout = LayoutFor(filepath.Dir(opts.ConfigPath), opts.Config)
+		opts.Layout.Root = opts.Root
+	}
+	opts.Layout.ConfigPath = opts.ConfigPath
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
@@ -210,12 +222,13 @@ func (b *Bootstrap) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		b.renderFormError(w, r, fmt.Errorf("无法创建数据目录: %w", err))
 		return
 	}
-	layout := LayoutFor(b.opts.Root, config)
+	layout := LayoutFor(b.configDir(), config)
+	layout.ConfigPath = b.opts.ConfigPath
 	if err := os.MkdirAll(layout.LogDir, 0o700); err != nil {
 		b.renderFormError(w, r, fmt.Errorf("无法创建日志目录: %w", err))
 		return
 	}
-	if err := SaveConfig(b.opts.Root, config); err != nil {
+	if err := SaveConfigFile(b.opts.ConfigPath, config); err != nil {
 		b.renderFormError(w, r, fmt.Errorf("无法写入 relaybot.json: %w", err))
 		return
 	}
@@ -239,12 +252,21 @@ func (b *Bootstrap) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// configDir is the directory relaybot.json lives in. Relative data_dir input
+// is resolved against it, matching the host.
+func (b *Bootstrap) configDir() string {
+	return filepath.Dir(b.opts.ConfigPath)
+}
+
 func (b *Bootstrap) formConfig(r *http.Request) (Config, string, error) {
 	auto := strings.EqualFold(r.FormValue("mode"), "auto")
 	listen := ListenAuto
 	if !auto {
 		parsed, err := parsePort(strings.TrimSpace(r.FormValue("port")))
-		if err != nil || parsed < 1 || parsed > 65535 {
+		if err != nil {
+			return Config{}, "", errors.New("端口必须是 1 到 65535 之间的整数")
+		}
+		if err := hostconfig.ValidatePort(parsed); err != nil {
 			return Config{}, "", errors.New("端口必须是 1 到 65535 之间的整数")
 		}
 		listen, err = ListenFromPort(parsed)
@@ -256,12 +278,12 @@ func (b *Bootstrap) formConfig(r *http.Request) (Config, string, error) {
 	if dataDirInput == "" {
 		return Config{}, "", errors.New("数据目录不能为空")
 	}
-	dataDir := ResolvePath(b.opts.Root, dataDirInput)
+	dataDir := ResolvePath(b.configDir(), dataDirInput)
 	if info, err := os.Stat(dataDir); err == nil && !info.IsDir() {
 		return Config{}, "", fmt.Errorf("数据目录 %s 是一个文件", dataDir)
 	}
 	config := b.opts.Config
-	config.DataDir = StorePath(b.opts.Root, dataDir)
+	config.DataDir = StorePath(b.configDir(), dataDir)
 	config.Listen = listen
 	if strings.TrimSpace(config.LogDir) == "" {
 		config.LogDir = DefaultLogDir
@@ -278,7 +300,7 @@ func (b *Bootstrap) renderFormError(w http.ResponseWriter, r *http.Request, err 
 		dataDir = b.opts.Layout.DataDir
 	}
 	auto := strings.EqualFold(r.FormValue("mode"), "auto")
-	port := 8090
+	port := defaultListenPort
 	if entered, parseErr := parsePort(strings.TrimSpace(r.FormValue("port"))); parseErr == nil && entered > 0 {
 		port = entered
 	}

@@ -41,7 +41,7 @@ func main() {
 	}
 
 	mode := flag.String("mode", "", "process mode: host or runner (default: desktop shell on Windows, host elsewhere)")
-	configPath := flag.String("config", "", "path to relaybot.json for host mode (relative paths resolve against the install root)")
+	configPath := flag.String("config", "", "path to relaybot.json (host mode and the Windows desktop shell; relative paths resolve against the install root)")
 	demoBehavior := flag.String("demo-behavior", "", "demo process behavior (empty registers; sleep stays unregistered)")
 	demoManifestVersion := flag.String("demo-manifest-version", "", "demo process: report a different manifest version (install-conflict preview)")
 	flag.Parse()

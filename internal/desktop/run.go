@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/wisdomLei/relaybot/internal/config"
 )
 
 // Spec configures Run. The zero value is the default desktop entry: install
@@ -20,6 +23,10 @@ import (
 type Spec struct {
 	// Root is the install root. It defaults to the executable's directory.
 	Root string
+	// ConfigPath is the relaybot.json the shell reads. It defaults to
+	// RELAYBOT_CONFIG, then <Root>/relaybot.json, matching the host's
+	// precedence. A relative path is resolved against Root.
+	ConfigPath string
 	// Executable is the process spawned with HostArgs/RunnerArgs. It defaults
 	// to the current executable so a single-exe build works unchanged.
 	Executable string
@@ -50,6 +57,7 @@ type Spec struct {
 
 type runtimeSpec struct {
 	root            string
+	configPath      string
 	executable      string
 	hostArgs        []string
 	runnerArgs      []string
@@ -75,12 +83,12 @@ func Run(spec Spec) (runErr error) {
 	defer closeLog()
 	logger := resolved.logger
 
-	cfg, exists, err := LoadConfig(resolved.root)
+	cfg, exists, err := LoadConfigFile(resolved.configFile())
 	if err != nil {
 		resolved.reportError(logger, "RelayBot 配置错误", err, false)
 		return err
 	}
-	layout := LayoutFor(resolved.root, cfg)
+	layout := resolved.layoutFor(cfg)
 
 	lock, alreadyRunning, err := acquireDesktopInstance(resolved.root)
 	if err != nil {
@@ -110,7 +118,8 @@ func Run(spec Spec) (runErr error) {
 	var bootstrap *Bootstrap
 	if !exists {
 		wizard, err := NewBootstrap(BootstrapOptions{
-			Root: resolved.root, Layout: layout, Config: cfg, Logger: logger,
+			Root: resolved.root, ConfigPath: resolved.configPath,
+			Layout: layout, Config: cfg, Logger: logger,
 		})
 		if err != nil {
 			resolved.reportError(logger, "RelayBot 初始化失败", err, false)
@@ -135,7 +144,7 @@ func Run(spec Spec) (runErr error) {
 			return err
 		}
 		cfg = submitted
-		layout = LayoutFor(resolved.root, cfg)
+		layout = resolved.layoutFor(cfg)
 	} else {
 		// A healthy instance from an older build may still be running without
 		// the desktop mutex; attach rather than fighting it for the port.
@@ -193,6 +202,19 @@ func normalizeSpec(spec Spec) (runtimeSpec, func(), error) {
 	}
 	root = filepath.Clean(root)
 
+	// Same precedence as the host: an explicit path, then RELAYBOT_CONFIG,
+	// then relaybot.json next to the install root.
+	configPath := strings.TrimSpace(spec.ConfigPath)
+	if configPath == "" {
+		configPath = strings.TrimSpace(os.Getenv(config.EnvConfig))
+	}
+	if configPath == "" {
+		configPath = filepath.Join(root, ConfigFileName)
+	} else if !filepath.IsAbs(configPath) {
+		configPath = filepath.Join(root, configPath)
+	}
+	configPath = filepath.Clean(configPath)
+
 	hostArgs := spec.HostArgs
 	if hostArgs == nil {
 		hostArgs = []string{"--mode=host"}
@@ -227,7 +249,7 @@ func normalizeSpec(spec Spec) (runtimeSpec, func(), error) {
 		logger, closeLog = defaultLogger(root)
 	}
 	return runtimeSpec{
-		root: root, executable: executable,
+		root: root, configPath: configPath, executable: executable,
 		hostArgs: hostArgs, runnerArgs: runnerArgs,
 		noTray: spec.NoTray, noBrowser: spec.NoBrowser, silent: spec.Silent,
 		ctx:          spec.Context,
@@ -235,6 +257,31 @@ func normalizeSpec(spec Spec) (runtimeSpec, func(), error) {
 		logger: logger, openURL: openURL, openDirectory: openDirectory,
 		trayFactory: trayFactory,
 	}, closeLog, nil
+}
+
+// configFile is the relaybot.json this shell reads and writes. A runtimeSpec
+// built directly (embedders and tests) may leave configPath empty; it then
+// falls back to the install root.
+func (s runtimeSpec) configFile() string {
+	if s.configPath != "" {
+		return s.configPath
+	}
+	return filepath.Join(s.root, ConfigFileName)
+}
+
+// configDir is the directory that anchors relative data_dir/log_dir values,
+// matching the host's config-file-relative resolution.
+func (s runtimeSpec) configDir() string {
+	return filepath.Dir(s.configFile())
+}
+
+// layoutFor resolves the shell's paths from cfg. Relative values follow the
+// config file's directory, exactly like the host's config.LoadWith.
+func (s runtimeSpec) layoutFor(cfg Config) Layout {
+	layout := LayoutFor(s.configDir(), cfg)
+	layout.Root = s.root
+	layout.ConfigPath = s.configFile()
+	return layout
 }
 
 func parentContext(ctx context.Context) context.Context {
@@ -382,7 +429,7 @@ func (a *app) restart(ctx context.Context) error {
 	if old != nil {
 		old.stop()
 	}
-	cfg, exists, err := LoadConfig(a.spec.root)
+	cfg, exists, err := LoadConfigFile(a.spec.configFile())
 	if err != nil {
 		return err
 	}
@@ -391,7 +438,7 @@ func (a *app) restart(ctx context.Context) error {
 	}
 	a.mu.Lock()
 	a.cfg = cfg.Normalize()
-	a.layout = LayoutFor(a.spec.root, a.cfg)
+	a.layout = a.spec.layoutFor(a.cfg)
 	a.mu.Unlock()
 	return a.startSession(ctx)
 }
@@ -509,7 +556,7 @@ func (a *app) openSettings() {
 	settings, err := StartPortSettings(PortSettingsOptions{
 		Root: a.spec.root, Config: cfg, Layout: layout, Logger: a.logger,
 		OnSave: func(listen string) error {
-			if err := SaveConfig(a.spec.root, Config{
+			if err := SaveConfigFile(a.spec.configFile(), Config{
 				DataDir: cfg.DataDir, Listen: listen, LogDir: cfg.LogDir,
 			}); err != nil {
 				return err
