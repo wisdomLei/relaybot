@@ -2,10 +2,7 @@ package web
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -95,117 +92,28 @@ func (s *Server) SetAdapterController(controller AdapterController) {
 	s.adapterController = controller
 }
 
-// handleAdapterInstallPreview reads adapter.json and hashes the package without
-// extracting it. The zip is kept under a short-lived token.
 func (s *Server) handleAdapterInstallPreview(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	if s.adapterController == nil {
-		writeJSONStatus(w, http.StatusServiceUnavailable, map[string]string{"error": "适配器安装未配置"})
-		return
-	}
-	path, err := s.saveUploadedPackage(r)
-	if err != nil {
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": "读取适配器包失败"})
-		return
-	}
-	preview, err := s.adapterController.PreviewPackage(path)
-	if err != nil {
-		_ = os.Remove(path)
-		writeJSONStatus(w, http.StatusBadRequest, map[string]string{"error": s.publicError(err)})
-		return
-	}
-	token, expiresAt, err := s.rememberUpload(path)
-	if err != nil {
-		_ = os.Remove(path)
-		writeJSONStatus(w, http.StatusInternalServerError, map[string]string{"error": "保存上传失败"})
-		return
-	}
-	preview.UploadToken = token
-	preview.ExpiresAt = expiresAt
-	_ = s.store.AddAudit(r.Context(), session.Actor, "adapter.install.preview", preview.ID, preview.Version)
-	writeJSONStatus(w, http.StatusOK, preview)
+	handleInstallPreview(s, adapterInstallKind, s.adapterController, w, r, session)
 }
 
-// handleAdapterInstall accepts one adapter package, either uploaded directly or
-// referenced by the UploadToken a preview returned. Extraction and recording
-// happen synchronously; the process is not started.
 func (s *Server) handleAdapterInstall(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	if s.adapterController == nil {
-		s.redirect(w, r, "", "宿主未配置适配器安装")
-		return
-	}
-	zipPath, cleanup, err := s.packageForInstall(r)
-	if err != nil {
-		s.logger.Warn("read adapter package", "error", err)
-		s.redirect(w, r, "", "读取适配器包失败："+s.publicError(err))
-		return
-	}
-	defer cleanup()
-	item, err := s.adapterController.InstallPackage(r.Context(), zipPath)
-	if err != nil {
-		s.logger.Warn("install adapter package", "error", err)
-		s.redirect(w, r, "", "安装失败："+s.publicError(err))
-		return
-	}
-	_ = s.store.AddAudit(r.Context(), session.Actor, "adapter.install", item.ID, item.Version)
-	s.redirect(w, r, fmt.Sprintf("已安装 %s %s，请在适配器卡片中启动", item.ID, item.Version), "")
+	handleInstall(s, adapterInstallKind, s.adapterController, w, r, session)
 }
 
 func (s *Server) handleAdapterStart(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	s.handleAdapterProcess(w, r, session, "start")
+	handleProcess(s, adapterInstallKind, s.adapterController, w, r, session, "start")
 }
 
 func (s *Server) handleAdapterStop(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	s.handleAdapterProcess(w, r, session, "stop")
+	handleProcess(s, adapterInstallKind, s.adapterController, w, r, session, "stop")
 }
 
 func (s *Server) handleAdapterRestart(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	s.handleAdapterProcess(w, r, session, "restart")
+	handleProcess(s, adapterInstallKind, s.adapterController, w, r, session, "restart")
 }
 
-func (s *Server) handleAdapterProcess(w http.ResponseWriter, r *http.Request, session store.AdminSession, action string) {
-	adapterID := r.PathValue("adapterId")
-	if s.adapterController == nil {
-		s.redirect(w, r, "", "宿主未配置适配器进程控制")
-		return
-	}
-	if adapterID == "" {
-		s.redirect(w, r, "", "缺少适配器 ID")
-		return
-	}
-	var err error
-	switch action {
-	case "start":
-		err = s.adapterController.Start(r.Context(), adapterID)
-	case "stop":
-		err = s.adapterController.Stop(r.Context(), adapterID)
-	case "restart":
-		err = s.adapterController.Restart(r.Context(), adapterID)
-	}
-	if err != nil {
-		s.logger.Warn("adapter process action", "adapter", adapterID, "action", action, "error", err)
-		s.redirect(w, r, "", "操作失败："+s.publicError(err))
-		return
-	}
-	_ = s.store.AddAudit(r.Context(), session.Actor, "adapter."+action, adapterID, "")
-	label := map[string]string{"start": "启动", "stop": "停止", "restart": "重启"}[action]
-	s.redirect(w, r, "已请求"+label+"适配器", "")
-}
-
-// handleAdapterLogs returns the runner log as plain text.
 func (s *Server) handleAdapterLogs(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	adapterID := r.PathValue("adapterId")
-	if s.adapterController == nil {
-		http.Error(w, "适配器进程控制未配置", http.StatusServiceUnavailable)
-		return
-	}
-	tail, _ := strconv.Atoi(r.URL.Query().Get("tail"))
-	text, err := s.adapterController.Logs(r.Context(), adapterID, tail)
-	if err != nil {
-		http.Error(w, s.publicError(err), http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(text))
+	handleLogs(s, adapterInstallKind, s.adapterController, w, r, session)
 }
 
 // handleAdapterUninstall removes an adapter package. A live adapter is asked to
@@ -302,45 +210,5 @@ func (s *Server) loadAdapterInstalls(ctx context.Context, adapters []AdapterProc
 // adapterAutostart records the switch on an adapter card. Only an installed
 // package carries the flag; the runtime rejects an unknown id.
 func (s *Server) handleAdapterAutostart(w http.ResponseWriter, r *http.Request, session store.AdminSession) {
-	adapterID := r.PathValue("adapterId")
-	if s.adapterController == nil {
-		s.redirect(w, r, "", "宿主未配置适配器进程控制")
-		return
-	}
-	if adapterID == "" {
-		s.redirect(w, r, "", "缺少适配器 ID")
-		return
-	}
-	autostart := parseSwitchValue(r.FormValue("autostart"))
-	if err := s.adapterController.SetAutostart(r.Context(), adapterID, autostart); err != nil {
-		s.logger.Warn("set adapter autostart", "adapter", adapterID, "error", err)
-		s.redirect(w, r, "", "保存开机自启失败："+s.publicError(err))
-		return
-	}
-	label := "已关闭开机自启"
-	if autostart {
-		label = "已开启开机自启"
-	}
-	_ = s.store.AddAudit(r.Context(), session.Actor, "adapter.autostart", adapterID, formatSwitchValue(autostart))
-	s.redirect(w, r, label, "")
-}
-
-// parseSwitchValue reads the hidden field of a switch form. The value is the
-// state to store, so an unknown or missing value means "off" only when the form
-// explicitly asked for it; anything unparseable is treated as off, matching the
-// unchecked switch the browser submitted.
-func parseSwitchValue(value string) bool {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "1", "true", "on", "yes":
-		return true
-	default:
-		return false
-	}
-}
-
-func formatSwitchValue(value bool) string {
-	if value {
-		return "1"
-	}
-	return "0"
+	handleAutostart(s, adapterInstallKind, s.adapterController, w, r, session)
 }
