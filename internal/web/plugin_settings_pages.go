@@ -60,28 +60,106 @@ func (s *Server) handlePluginSettingsSave(w http.ResponseWriter, r *http.Request
 		s.redirect(w, r, "", "表单解析失败")
 		return
 	}
-	// Nested objects and arrays are submitted as one JSON document. The flat
-	// field path below stays for simple forms and for older templates.
-	if body := strings.TrimSpace(r.PostFormValue("settings")); body != "" {
-		if err := s.savePluginSettingsJSON(r.Context(), pluginID, schema, stored, []byte(body)); err != nil {
+	// One save path: the stored document is the base, the optional `settings`
+	// JSON document is merged over it, then the flat `field.*` controls are
+	// applied on top. A request that omits a value keeps what is stored; it
+	// never replaces the whole document with a partial one.
+	body := strings.TrimSpace(r.PostFormValue("settings"))
+	jsonPosted := body != ""
+	next := copySettings(stored)
+	if jsonPosted {
+		var document map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(body), &document); err != nil {
+			s.redirect(w, r, "", fmt.Sprintf("设置必须是 JSON 对象：%v", err))
+			return
+		}
+		mergeSettingsDocument(next, document, stored, fields)
+	}
+	if errMsg := applyFlatSettings(r, fields, next, jsonPosted); errMsg != "" {
+		s.redirect(w, r, "", errMsg)
+		return
+	}
+
+	document, err := json.Marshal(next)
+	if err != nil {
+		s.redirect(w, r, "", "序列化设置失败")
+		return
+	}
+	// Only the JSON form is validated. The flat-only path predates schema
+	// validation and stays lenient, as it always was.
+	if jsonPosted {
+		if err := validateSettingsDocument(schema, document); err != nil {
 			s.redirect(w, r, "", err.Error())
 			return
 		}
-		_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.save", pluginID,
-			"settings_json")
-		s.pushPluginSettings(w, r, pluginID, "已保存设置并下发")
+	}
+	if err := s.store.SavePluginConfig(r.Context(), pluginID, document); err != nil {
+		s.logger.Warn("save plugin settings", "plugin", pluginID, "error", err)
+		s.redirect(w, r, "", "保存设置失败")
 		return
 	}
+	auditDetail := settingsAuditDetail(next)
+	if jsonPosted {
+		auditDetail = "settings_json"
+	}
+	_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.save", pluginID, auditDetail)
+	s.pushPluginSettings(w, r, pluginID, "已保存设置并下发")
+}
+
+// copySettings returns a shallow copy of a settings document. The caller edits
+// the copy so a failed save leaves the stored map untouched.
+func copySettings(stored map[string]json.RawMessage) map[string]json.RawMessage {
+	next := make(map[string]json.RawMessage, len(stored))
+	for name, value := range stored {
+		next[name] = value
+	}
+	return next
+}
+
+// mergeSettingsDocument merges one submitted JSON document into next, which
+// already holds the stored values. Keys the document does not mention keep
+// their stored value. For declared secret fields an empty string also keeps the
+// stored value (the panel never renders the current secret), while an explicit
+// null removes the key; every other value is written as given.
+func mergeSettingsDocument(next, document, stored map[string]json.RawMessage, fields map[string]schemaField) {
+	for name, value := range document {
+		if field, declared := fields[name]; declared && isSecretField(field) {
+			switch {
+			case isJSONNull(value):
+				// An explicit null clears the secret. This must run before the
+				// empty-string case: "null" unmarshals into a string as "" without
+				// an error.
+				delete(next, name)
+			case isEmptyJSONString(value):
+				if previous, ok := stored[name]; ok {
+					next[name] = previous
+				}
+			default:
+				next[name] = value
+			}
+			continue
+		}
+		if isJSONNull(value) {
+			delete(next, name)
+			continue
+		}
+		next[name] = value
+	}
+}
+
+// applyFlatSettings applies the `clear` and `field.*` controls to next. An
+// empty error string means the values were applied. A secret with an empty
+// input keeps what is stored; a control missing from the form is skipped, with
+// one exception: in a flat-only form an unchecked checkbox is simply absent, so
+// an absent boolean means false there. When a JSON document was posted too, the
+// browser disables the flat controls after copying them into it, so an absent
+// boolean must not overwrite the document's value.
+func applyFlatSettings(r *http.Request, fields map[string]schemaField, next map[string]json.RawMessage, jsonPosted bool) string {
 	// A secret's clear button posts "clear.<name>"; the value inputs are named
 	// "field.<name>".
 	cleared := make(map[string]bool, len(fields))
 	for _, name := range r.PostForm["clear"] {
 		cleared[name] = true
-	}
-
-	next := make(map[string]json.RawMessage, len(stored))
-	for name, value := range stored {
-		next[name] = value
 	}
 	for _, name := range settingsFieldNames(fields) {
 		field := fields[name]
@@ -102,15 +180,14 @@ func (s *Server) handlePluginSettingsSave(w http.ResponseWriter, r *http.Request
 			// An empty secret input means "keep what is stored".
 			continue
 		}
-		if !present && kind != fieldBoolean {
+		if !present && (kind != fieldBoolean || jsonPosted) {
 			// A control that is not in the form was not rendered; the stored
 			// value stays as it is.
 			continue
 		}
 		value, err := coerceField(kind, field, text)
 		if err != nil {
-			s.redirect(w, r, "", fmt.Sprintf("设置项 %s：%s", labelFor(name, field), err.Error()))
-			return
+			return fmt.Sprintf("设置项 %s：%s", labelFor(name, field), err.Error())
 		}
 		if value == nil {
 			delete(next, name)
@@ -118,20 +195,22 @@ func (s *Server) handlePluginSettingsSave(w http.ResponseWriter, r *http.Request
 		}
 		next[name] = value
 	}
+	return ""
+}
 
-	document, err := json.Marshal(next)
-	if err != nil {
-		s.redirect(w, r, "", "序列化设置失败")
-		return
+// validateSettingsDocument enforces the size, structural and schema limits on
+// a merged settings document.
+func validateSettingsDocument(schema json.RawMessage, merged []byte) error {
+	if len(merged) > settingsMaxBytes {
+		return fmt.Errorf("设置总大小超过 %d KiB", settingsMaxBytes>>10)
 	}
-	if err := s.store.SavePluginConfig(r.Context(), pluginID, document); err != nil {
-		s.logger.Warn("save plugin settings", "plugin", pluginID, "error", err)
-		s.redirect(w, r, "", "保存设置失败")
-		return
+	if err := checkSettingsLimits(merged); err != nil {
+		return err
 	}
-	_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.save", pluginID,
-		settingsAuditDetail(next))
-	s.pushPluginSettings(w, r, pluginID, "已保存设置并下发")
+	if err := jsonschema.Validate(schema, merged); err != nil {
+		return fmt.Errorf("设置校验失败：%v", err)
+	}
+	return nil
 }
 
 // handlePluginSettingsClear removes one stored field, including a secret.
@@ -196,56 +275,26 @@ func (s *Server) pluginSettingsSchema(pluginID string) json.RawMessage {
 	return nil
 }
 
-// savePluginSettingsJSON stores a nested settings document. Secrets are
-// write-only: an absent or empty top-level secret keeps the stored value, and
-// an explicit null clears it. The merged document is then validated against the
-// plugin's schema and the structural limits.
+// savePluginSettingsJSON stores a nested settings document. The stored values
+// are the base: keys the request does not mention keep their value, so this is
+// the same merge the panel uses. Secrets are write-only: an absent or empty
+// top-level secret keeps the stored value, and an explicit null clears it. The
+// merged document is then validated against the plugin's schema and the
+// structural limits.
 func (s *Server) savePluginSettingsJSON(ctx context.Context, pluginID string, schema json.RawMessage,
 	stored map[string]json.RawMessage, body []byte) error {
 	var document map[string]json.RawMessage
 	if err := json.Unmarshal(body, &document); err != nil {
 		return fmt.Errorf("设置必须是 JSON 对象：%v", err)
 	}
-	fields := parseSettingsSchema(schema)
-	for name, field := range fields {
-		if !isSecretField(field) {
-			continue
-		}
-		value, present := document[name]
-		switch {
-		case !present:
-			// A secret the request did not mention keeps the stored value: the
-			// panel never shows the current value, so an untouched field must
-			// not erase it.
-			if previous, ok := stored[name]; ok {
-				document[name] = previous
-			}
-		case isJSONNull(value):
-			// An explicit null clears the secret, including from the document
-			// pushed to the plugin. This must run before the empty-string case:
-			// unmarshalling "null" into a string yields "" without an error,
-			// so the empty-string check would otherwise keep the old value.
-			delete(document, name)
-		case isEmptyJSONString(value):
-			if previous, ok := stored[name]; ok {
-				document[name] = previous
-			} else {
-				delete(document, name)
-			}
-		}
-	}
-	merged, err := json.Marshal(document)
+	next := copySettings(stored)
+	mergeSettingsDocument(next, document, stored, parseSettingsSchema(schema))
+	merged, err := json.Marshal(next)
 	if err != nil {
 		return errors.New("序列化设置失败")
 	}
-	if len(merged) > settingsMaxBytes {
-		return fmt.Errorf("设置总大小超过 %d KiB", settingsMaxBytes>>10)
-	}
-	if err := checkSettingsLimits(merged); err != nil {
+	if err := validateSettingsDocument(schema, merged); err != nil {
 		return err
-	}
-	if err := jsonschema.Validate(schema, merged); err != nil {
-		return fmt.Errorf("设置校验失败：%v", err)
 	}
 	if err := s.store.SavePluginConfig(ctx, pluginID, merged); err != nil {
 		s.logger.Warn("save plugin settings json", "plugin", pluginID, "error", err)

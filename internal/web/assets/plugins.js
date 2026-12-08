@@ -628,8 +628,9 @@
   }
 
   // flatValues reads the scalar controls into the same document. The host
-  // replaces the whole stored document when `settings` is posted, so leaving
-  // the scalar fields out would silently drop them.
+  // merges this document over the stored one, so a field that is left out keeps
+  // its stored value; an emptied control therefore has to submit null, which
+  // the host reads as "remove this value".
   function flatValues(form, result) {
     var ok = true;
     Array.prototype.forEach.call(
@@ -651,15 +652,18 @@
         } else if (kind === "boolean") {
           value = control.checked;
         } else if (kind === "enum") {
-          // "" is not one of the declared options, so an unset enum is left out
-          // of the document and the host keeps what is stored.
+          // "" is not one of the declared options. Submit null explicitly so
+          // the host removes the stored value instead of keeping it.
           if (control.value === "") {
+            result[name] = null;
             return;
           }
           value = control.value;
         } else if (kind === "number" || kind === "integer") {
-          // null would fail a number type, so an empty number is left out too.
+          // An empty number submits null: omitting it would now mean "keep what
+          // is stored", but the operator emptied the control on purpose.
           if (control.value.trim() === "") {
+            result[name] = null;
             return;
           }
           value = Number(control.value);
@@ -669,10 +673,10 @@
             return;
           }
         } else {
-          // An emptied text field is left out, which removes it from the stored
-          // document; this matches what the flat form path does with an empty
-          // text input, so the two submission paths behave the same.
+          // An emptied text field submits null, which removes the stored value;
+          // leaving it out would keep it.
           if (control.value === "") {
+            result[name] = null;
             return;
           }
           value = control.value;
