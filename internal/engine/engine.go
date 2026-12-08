@@ -462,7 +462,10 @@ func (e *Engine) dispatch(incoming Inbound) {
 	}
 	ingestCtx, ingestCancel := context.WithTimeout(context.Background(), time.Minute)
 	defer ingestCancel()
-	ingested, keep, err := e.ingest(ingestCtx, incoming)
+	// ingest promotes staged blobs and backfills quoted media on the Inbound
+	// itself, so pass it by pointer: the delivery view below must be built from
+	// the enriched copy, not from what the adapter sent.
+	ingested, keep, err := e.ingest(ingestCtx, &incoming)
 	if err != nil {
 		e.logger.Error("message ingest failed", "conversation", conversation, "error", err)
 		_ = e.store.AddError(context.Background(), "engine", err.Error(), incoming.ExternalID)
@@ -489,6 +492,8 @@ func (e *Engine) dispatch(incoming Inbound) {
 	if incoming.WakeReason == "" || e.deliver == nil {
 		return
 	}
+	// incoming was rewritten in place by ingest; its Quote now carries the
+	// promoted/backfilled blob ids that inlineQuoteMedia needs.
 	delivery := e.deliveryView(incoming, ingested)
 	delivery.Quote = e.inlineQuoteMedia(ingestCtx, delivery.Quote)
 	e.deliver(ingestCtx, delivery)
@@ -627,7 +632,12 @@ func (e *Engine) promoteSegments(ctx context.Context, segments []channel.Segment
 // routing, so it can run before the per-conversation lock: a slow AI turn must
 // not postpone saving later messages. keep is false for duplicates (Core may
 // replay the stream), self messages and empty text.
-func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage, bool, error) {
+//
+// incoming is a pointer because promotion and quote backfill rewrite its
+// Segments and Quote in place. The caller must build the delivery view from the
+// same Inbound afterwards: a by-value parameter used to leave dispatch with the
+// adapter's original quote, so inlineQuoteMedia never saw a blob id to read.
+func (e *Engine) ingest(ctx context.Context, incoming *Inbound) (ingestedMessage, bool, error) {
 	account, err := e.accountFor(ctx, incoming.ChannelID)
 	if err != nil && !errors.Is(err, channel.ErrUnavailable) {
 		return ingestedMessage{}, false, err
@@ -645,6 +655,14 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 	incoming.Segments = e.promoteSegments(ctx, incoming.Segments)
 	// Quoted media is persisted in QuoteJSON too, so its staging blobs must be
 	// promoted alongside the message's own segments before the row is saved.
+	//
+	// Quote gets a local copy rather than being mutated in place because the
+	// *Quote still belongs to the adapter's event, while the segment write-back
+	// above rewrites only this Inbound's slice header. Installing the copy back
+	// on incoming is therefore the only way dispatch can see the promoted and
+	// backfilled quote. It previously looked like the same write-back as
+	// Segments, but ingest took Inbound by value, so neither assignment reached
+	// the caller: the row had the media while the delivery view did not.
 	if incoming.Quote != nil {
 		quote := *incoming.Quote
 		quote.Segments = e.promoteSegments(ctx, quote.Segments)

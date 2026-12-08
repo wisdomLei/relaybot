@@ -165,7 +165,7 @@ func TestIngestPromotesStagedBlobBeforeSaving(t *testing.T) {
 			}},
 		},
 	}
-	if _, _, err := env.engine.ingest(context.Background(), incoming); err != nil {
+	if _, _, err := env.engine.ingest(context.Background(), &incoming); err != nil {
 		t.Fatal(err)
 	}
 	if blobs.promoted != "blob_staged" {
@@ -220,7 +220,7 @@ func TestIngestPromotesQuotedBlobToPermanent(t *testing.T) {
 			}},
 		},
 	}
-	if _, _, err := env.engine.ingest(ctx, incoming); err != nil {
+	if _, _, err := env.engine.ingest(ctx, &incoming); err != nil {
 		t.Fatal(err)
 	}
 	messages, err := env.store.SearchMessages(ctx, domain.MessageFilter{Limit: 10})
@@ -289,7 +289,7 @@ func TestIngestPromotesVoiceBlobToPermanent(t *testing.T) {
 			},
 		}},
 	}
-	if _, _, err := env.engine.ingest(ctx, incoming); err != nil {
+	if _, _, err := env.engine.ingest(ctx, &incoming); err != nil {
 		t.Fatal(err)
 	}
 	messages, err := env.store.SearchMessages(ctx, domain.MessageFilter{Limit: 10})
