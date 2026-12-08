@@ -115,3 +115,27 @@ jobs:
             find "$log_dir" -maxdepth 1 -type f -print -exec cat {} \; || true
             exit 1
           fi
+
+  sdk:
+    name: sdk build/vet/test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # 只在 sdk 模块自己的 go.mod 上构建；CI 检出里没有上层 go.work，
+      # 显式关闭可避免开发者误提交 workspace 配置后行为漂移。
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: sdk/go.mod
+
+      - name: Build, vet, test
+        working-directory: sdk
+        run: |
+          go build ./...
+          go vet ./...
+          go test ./... -count=1
