@@ -40,3 +40,78 @@ jobs:
 
       - name: Test
         run: go test ./... -count=1
+
+  smoke-host:
+    name: smoke host
+    needs: build-vet-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build host binary
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/relaybot" ./cmd/relaybot
+
+      # Only /healthz is exercised: no adapters, plugins or accounts are
+      # installed. The host runs in the foreground, so the step kills it on
+      # every exit path and treats an early exit as a failure.
+      - name: Smoke test /healthz
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/relaybot"
+          data_dir="$RUNNER_TEMP/smoke/data"
+          log_dir="$RUNNER_TEMP/smoke/logs"
+          mkdir -p "$data_dir" "$log_dir"
+
+          # Ask the kernel for a free port on loopback instead of hard-coding
+          # one, so concurrent runs and whatever else the runner hosts cannot
+          # collide with it.
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
+          export RELAYBOT_DATA_DIR="$data_dir"
+          export RELAYBOT_LOG_DIR="$log_dir"
+          export RELAYBOT_LISTEN="127.0.0.1:$port"
+
+          host_out="$RUNNER_TEMP/host.out"
+          "$bin" --mode=host >"$host_out" 2>&1 &
+          host_pid=$!
+
+          cleanup() {
+            if kill -0 "$host_pid" 2>/dev/null; then
+              kill "$host_pid" 2>/dev/null || true
+              wait "$host_pid" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          url="http://127.0.0.1:$port/healthz"
+          deadline=$((SECONDS + 60))
+          status=""
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$host_pid" 2>/dev/null; then
+              echo "host exited before /healthz became ready" >&2
+              break
+            fi
+            status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$url" || true)
+            if [ "$status" = "200" ]; then
+              echo "/healthz returned 200 on $url (pid $host_pid)"
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$status" != "200" ]; then
+            echo "::error::/healthz did not return 200 within 60s (last status: ${status:-none})"
+            echo "--- host stdout/stderr ---"
+            cat "$host_out" || true
+            echo "--- log dir ($log_dir) ---"
+            find "$log_dir" -maxdepth 1 -type f -print -exec cat {} \; || true
+            exit 1
+          fi
