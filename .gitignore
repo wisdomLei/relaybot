@@ -53,3 +53,23 @@ coverage.out
 Thumbs.db
 .idea/
 .vscode/
+
+# 发行归档与临时文件补充（dist-release/ 已覆盖，这里挡散落归档）
+*.tar
+*.tar.gz
+*.tgz
+*.out
+*.bak-*
+snapshot*/
+*.pid
+
+# 抓包/录屏/截图证据（文档配图按需显式入库，不全局忽略图片）
+*.har
+*.pcap
+screenshots/
+
+# 运行期媒体目录（data/ 下的媒体已覆盖；这里挡根级散落目录）
+/media/
+
+# 注意：不添加 session*，宿主的 session.go / session_integration_test.go 是源码；
+# 运行期会话文件在 data/ 下，已被 data/ 覆盖。

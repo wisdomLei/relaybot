@@ -100,7 +100,7 @@ func TestAdminToolInvokeAgainstRealHost(t *testing.T) {
 	if err := os.MkdirAll(logsDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const runnerToken = "e2e-runner-token"
+	const runnerToken = "test-runner-token-0123456789abcdef"
 	supervisor := pluginrunner.NewSupervisor(cfg.PluginPackagesDir, logsDir, runnerToken,
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	supervisor.SetScriptDataRoot(filepath.Join(cfg.DataDir, "plugins"))
@@ -137,8 +137,8 @@ func TestAdminToolInvokeAgainstRealHost(t *testing.T) {
 	form := url.Values{
 		"token":    {strings.TrimSpace(string(setupToken))},
 		"username": {"e2eadmin"},
-		"password": {"e2e-admin-password"},
-		"confirm":  {"e2e-admin-password"},
+		"password": {"test-e2e-pass"},
+		"confirm":  {"test-e2e-pass"},
 	}
 	response := postForm(t, client, base+"/setup", form, nil)
 	_ = response.Body.Close()

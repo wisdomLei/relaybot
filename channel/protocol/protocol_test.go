@@ -86,7 +86,7 @@ func TestManifestValidate(t *testing.T) {
 			m.Services = []ServiceDescriptor{{ID: "diag", URL: "http://example.com/"}}
 		}},
 		{"service url with credentials", func(m *Manifest) {
-			m.Services = []ServiceDescriptor{{ID: "diag", URL: "https://user:pass@example.com/"}}
+			m.Services = []ServiceDescriptor{{ID: "diag", URL: "https://user:example@example.com/"}}
 		}},
 		{"unknown login method", func(m *Manifest) {
 			m.Channels = []ChannelDescriptor{{
@@ -611,7 +611,7 @@ func TestLoginCommandFramesCarryChannelID(t *testing.T) {
 		t.Fatal("refresh flag was lost")
 	}
 
-	submit, err := NewLoginSubmitFrame("login_3", "wechat:default", "wxid_a", "{{PASSWORD_2hh8u55f}}")
+	submit, err := NewLoginSubmitFrame("login_3", "wechat:default", "wxid_a", "test-login-pass")
 	if err != nil {
 		t.Fatalf("new login.submit: %v", err)
 	}
@@ -623,11 +623,11 @@ func TestLoginCommandFramesCarryChannelID(t *testing.T) {
 		t.Fatalf("decode login.submit: %v", err)
 	}
 	if submitCommand.ChannelID != "wechat:default" || submitCommand.Username != "wxid_a" ||
-		submitCommand.Password != "{{PASSWORD_2hh8u55f}}" {
+		submitCommand.Password != "test-login-pass" {
 		t.Fatalf("login.submit payload = %+v", submitCommand)
 	}
 	// The String method is what an accidental %v in a log line prints.
-	if strings.Contains(submitCommand.String(), "{{PASSWORD_2hh8u55f}}") {
+	if strings.Contains(submitCommand.String(), "test-login-pass") {
 		t.Fatalf("login.submit String() leaked the password: %s", submitCommand.String())
 	}
 

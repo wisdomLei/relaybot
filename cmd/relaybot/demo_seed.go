@@ -17,7 +17,7 @@ func runDemoSeed(args []string) error {
 	dataDir := flags.String("data-dir", "", "isolated demo data directory (required; never the production data directory)")
 	exePath := flags.String("exe", "", "executable to install as the demo adapter/plugin entry (default: this executable)")
 	adminUser := flags.String("admin-user", "admin", "demo administrator user name")
-	adminPassword := flags.String("admin-password", "", "demo administrator password (default: a fixed demo password)")
+	adminPassword := flags.String("admin-password", "", "demo administrator password (required)")
 	overwrite := flags.Bool("overwrite", false, "reseed even when the demo database already exists")
 	if err := flags.Parse(args); err != nil {
 		return err

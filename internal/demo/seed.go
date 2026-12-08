@@ -133,10 +133,10 @@ func Seed(ctx context.Context, opts SeedOptions) (SeedSummary, error) {
 	if adminUser == "" {
 		adminUser = "admin"
 	}
-	password := opts.AdminPassword
-	if password == "" {
-		password = "relay-demo-2026"
+	if strings.TrimSpace(opts.AdminPassword) == "" {
+		return SeedSummary{}, errors.New("demo-seed: --admin-password is required")
 	}
+	password := strings.TrimSpace(opts.AdminPassword)
 	hash, err := security.HashPassword(password)
 	if err != nil {
 		return SeedSummary{}, err
