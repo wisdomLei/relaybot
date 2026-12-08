@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 	"github.com/wisdomLei/relaybot/internal/pkglifecycle"
 	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"

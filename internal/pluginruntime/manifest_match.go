@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // AcceptPluginStart reconciles a runner-started plugin's runtime manifest with

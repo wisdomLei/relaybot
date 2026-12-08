@@ -16,7 +16,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/pkgarchive"
 )
 

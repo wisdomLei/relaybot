@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/channelhub"
 )
 

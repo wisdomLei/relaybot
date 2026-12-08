@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/adapterpkg"
 	"github.com/wisdomLei/relaybot/internal/config"
 	"github.com/wisdomLei/relaybot/internal/domain"

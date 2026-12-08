@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // Status is one channel's last reported account state.

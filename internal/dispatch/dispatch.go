@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // Mode is how a conversation decides whether a message enters dispatch.

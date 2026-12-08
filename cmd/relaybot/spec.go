@@ -7,7 +7,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 )
 

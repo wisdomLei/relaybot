@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // FrameType is the discriminator inside a frame envelope.

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // Conversation is the wire form of channel.Conversation.

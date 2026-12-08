@@ -9,12 +9,12 @@
 ```text
 relaybot-adapters/<platform>
   ├── 实现平台客户端、登录、扫码、事件翻译、出站执行
-  ├── import github.com/wisdomLei/relaybot/channel
-  ├── import github.com/wisdomLei/relaybot/channel/protocol
-  └── import github.com/wisdomLei/relaybot/channel/extension
+  ├── import github.com/wisdomLei/relaybot/sdk/channel
+  ├── import github.com/wisdomLei/relaybot/sdk/channel/protocol
+  └── import github.com/wisdomLei/relaybot/sdk/channel/extension
 
 relaybot（宿主）
-  ├── channel/            公开的统一模型和扩展协议类型
+  ├── sdk/channel/          公开 SDK：统一模型和扩展协议类型
   ├── internal/engine     事件消费、媒体提升、持久化、分发
   ├── internal/channelhub 渠道注册表、出站校验与分发
   ├── internal/extserver  扩展协议服务端
@@ -23,15 +23,15 @@ relaybot（宿主）
   └── internal/web        管理面板
 
 relaybot-plugins/<plugin>
-  ├── import github.com/wisdomLei/relaybot/channel/protocol
-  ├── import github.com/wisdomLei/relaybot/channel/extension
+  ├── import github.com/wisdomLei/relaybot/sdk/channel/protocol
+  ├── import github.com/wisdomLei/relaybot/sdk/channel/extension
   └── 通过扩展协议注册为 kind = "plugin"
 ```
 
 规则：
 
-- 适配器和插件只依赖宿主公开包：`github.com/wisdomLei/relaybot/channel`、
-  `github.com/wisdomLei/relaybot/channel/protocol`、`github.com/wisdomLei/relaybot/channel/extension`。
+- 适配器和插件只依赖公开 SDK 包：`github.com/wisdomLei/relaybot/sdk/channel`、
+  `github.com/wisdomLei/relaybot/sdk/channel/protocol`、`github.com/wisdomLei/relaybot/sdk/channel/extension`。
 - 适配器和插件绝不 import 宿主的 `internal/...`。
 - 宿主不 import 适配器或插件仓库，也不依赖它们的可执行文件。
 - 宿主不负责拉起、监督或重启适配器/插件进程；由外部部署方案负责。
@@ -40,9 +40,9 @@ relaybot-plugins/<plugin>
 
 | 包 | 用途 |
 |---|---|
-| `github.com/wisdomLei/relaybot/channel` | 统一消息模型、能力矩阵、blob 类型、错误哨兵 |
-| `github.com/wisdomLei/relaybot/channel/protocol` | 扩展协议清单、帧、wire 类型、错误映射 |
-| `github.com/wisdomLei/relaybot/channel/extension` | 扩展侧客户端：注册、会话、SSE、事件、blob |
+| `github.com/wisdomLei/relaybot/sdk/channel` | 统一消息模型、能力矩阵、blob 类型、错误哨兵 |
+| `github.com/wisdomLei/relaybot/sdk/channel/protocol` | 扩展协议清单、帧、wire 类型、错误映射 |
+| `github.com/wisdomLei/relaybot/sdk/channel/extension` | 扩展侧客户端：注册、会话、SSE、事件、blob |
 
 `internal/` 下的包不是公开 API，适配器和插件不应依赖。
 

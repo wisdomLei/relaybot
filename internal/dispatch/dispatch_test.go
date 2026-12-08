@@ -3,7 +3,7 @@ package dispatch
 import (
 	"testing"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 func mentions(ids ...string) []channel.Actor {

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // RetryableError reports a SubmitEvents failure the adapter may retry with the

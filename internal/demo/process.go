@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/channel"
-	"github.com/wisdomLei/relaybot/channel/extension"
-	"github.com/wisdomLei/relaybot/channel/protocol"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/extension"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // ProcessOptions carries the only switches a seeded package sets on its copied

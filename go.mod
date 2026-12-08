@@ -4,10 +4,13 @@ go 1.27.3
 
 require (
 	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84
+	github.com/wisdomLei/relaybot/sdk v0.0.0
 	golang.org/x/crypto v0.58.0
 	golang.org/x/sys v0.49.0
 	modernc.org/sqlite v1.62.0
 )
+
+replace github.com/wisdomLei/relaybot/sdk => ./sdk
 
 require (
 	github.com/dlclark/regexp2/v2 v2.11.0 // indirect

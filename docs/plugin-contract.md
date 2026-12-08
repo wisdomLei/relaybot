@@ -539,7 +539,7 @@ plugin.zip
 
 - `version` 必须是 semver（见上表）；`manifest.id` 和 `manifest.version` 必须与
   `plugin.json` 一致；
-- 清单按 `channel/protocol` 的规则校验（权限、事件、工具、设置 schema 等）；
+- 清单按 `sdk/channel/protocol` 的规则校验（权限、事件、工具、设置 schema 等）；
 - `runtime=script` 必须声明 `engine`，`runtime=process` 不得声明 `engine`；
   `limits` 不得为负，`network` 逐项校验；
 - 拒绝绝对路径、`..` 穿越、Windows 盘符、符号链接和超限条目；
@@ -782,7 +782,7 @@ relaybot spec --json
 }
 ```
 
-- 三条正则与宿主校验（`channel/protocol`、`internal/pluginpkg`）引用同一常量，
+- 三条正则与宿主校验（`sdk/channel/protocol`、`internal/pluginpkg`）引用同一常量，
   SDK schema 可直接嵌入 `patterns` 的值。
 - 触发词不是正则：宿主用 Go 的 Unicode 空白判定，而 RE2 的 `\s` 只覆盖 ASCII。
   因此导出为 `rule` + `reserved` + `match`；schema 若用 `^\S+$` 近似，需知道
