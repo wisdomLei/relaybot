@@ -75,6 +75,59 @@ func TestIngestBackfillsQuoteMediaFromStoredOriginal(t *testing.T) {
 	}
 }
 
+// A quote reference must only be completed from the same conversation. A
+// crafted or mistaken Ref pointing at another conversation's message must not
+// persist that conversation's blob into QuoteJSON, or a plugin authorized for
+// this conversation could later download it.
+func TestIngestDoesNotBackfillQuoteMediaAcrossConversations(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	foreignSegments, err := json.Marshal([]channel.Segment{{
+		Type: channel.SegmentImage,
+		Media: &channel.Media{
+			Source: channel.MediaSourceBlob,
+			BlobID: "blob_foreign_conversation",
+			MIME:   "image/jpeg",
+		},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, inserted, err := env.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "76661",
+		ConversationID: "wechat:default/other@chatroom",
+		SegmentsJSON:   string(foreignSegments),
+		Timestamp:      time.Now(),
+	}); err != nil || !inserted {
+		t.Fatalf("save foreign original: inserted=%v err=%v", inserted, err)
+	}
+
+	event := eventMessage("76684", "这张图是什么")
+	event.Message.Quote = &channel.Quote{
+		Ref:      channel.MessageRef{ChannelID: "wechat:default", ID: "76661"},
+		Sender:   channel.Actor{ChannelID: "wechat:default", ID: "wxid_author"},
+		Segments: []channel.Segment{{Type: channel.SegmentText, Text: "<msg><img aeskey=abc /></msg>"}},
+		Text:     "图片",
+	}
+	if err := (engineSink{engine: env.engine, ctx: ctx}).Submit(ctx, event); err != nil {
+		t.Fatal(err)
+	}
+	message := waitForMessage(t, env.store, "76684")
+	var quote channel.Quote
+	if err := json.Unmarshal([]byte(message.QuoteJSON), &quote); err != nil {
+		t.Fatalf("quote json %q: %v", message.QuoteJSON, err)
+	}
+	if len(quote.Segments) != 1 || quote.Segments[0].Type != channel.SegmentText {
+		t.Fatalf("cross-conversation media leaked into QuoteJSON: %+v", quote.Segments)
+	}
+	for _, segment := range quote.Segments {
+		if segment.Media != nil && segment.Media.BlobID == "blob_foreign_conversation" {
+			t.Fatalf("foreign blob persisted in QuoteJSON: %+v", segment)
+		}
+	}
+}
+
 // A reply to a message that predates this host has no stored original, so
 // ingest must persist the adapter's quote exactly as it arrived.
 func TestIngestKeepsQuoteWhenOriginalIsNotStored(t *testing.T) {

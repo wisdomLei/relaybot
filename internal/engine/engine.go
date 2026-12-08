@@ -652,7 +652,7 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 		// CDN reference for quoted media and send the quote as text. The original
 		// message is usually already stored with a permanent blob, so persist the
 		// blob reference in QuoteJSON instead of leaving plugins with no media.
-		quote.Segments = e.backfillQuoteMedia(ctx, incoming.ChannelID, &quote)
+		quote.Segments = e.backfillQuoteMedia(ctx, incoming.ChannelID, conversationID, &quote)
 		incoming.Quote = &quote
 	}
 	isSelf := account.ID != "" && incoming.wireSenderID() == account.ID
@@ -727,8 +727,12 @@ func (e *Engine) ingest(ctx context.Context, incoming Inbound) (ingestedMessage,
 // backfillQuoteMedia completes a quote that carries no media with the blob
 // segments of the stored message it refers to. It is best-effort: a lookup
 // failure or a missing original leaves the adapter's text fallback untouched.
-func (e *Engine) backfillQuoteMedia(ctx context.Context, channelID channel.ChannelID, quote *channel.Quote) []channel.Segment {
-	segments, err := quoteref.Resolve(ctx, e.store.MessageByExternalID, string(channelID), quote, nil)
+// Only a message from the same conversation may supply the media: persisting a
+// foreign conversation's blob in QuoteJSON would let a plugin read it under
+// this conversation's authorization.
+func (e *Engine) backfillQuoteMedia(ctx context.Context, channelID channel.ChannelID, conversationID string, quote *channel.Quote) []channel.Segment {
+	segments, err := quoteref.Resolve(ctx, e.store.MessageByExternalID, string(channelID), quote,
+		func(source domain.Message) bool { return source.ConversationID == conversationID })
 	if err != nil {
 		e.logger.Debug("resolve quoted media", "error", err)
 		if quote == nil {
