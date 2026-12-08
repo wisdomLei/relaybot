@@ -27,8 +27,9 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
         $env:GOOS = $Goos
         $env:GOARCH = $Goarch
         $env:CGO_ENABLED = "0"
-        # 发行包只按本仓库 go.mod/go.sum 解析依赖；忽略上层 go.work 里
-        # 联调用的版本覆盖，保证同一提交构建结果可复现，也与许可清单一致。
+        # 发行包只按 go.release.mod/go.release.sum 解析依赖：SDK 走已发布的
+        # 公开 tag，不用仓库内 sdk/ 目录，也忽略上层 go.work 里联调用的版本
+        # 覆盖，保证同一提交构建结果可复现，也与许可清单一致。
         $env:GOWORK = "off"
         $ldflags = "-s -w -X github.com/wisdomLei/relaybot/internal/web.panelVersion=$Version"
         if ($WindowsGui) {
@@ -36,7 +37,7 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
         }
         Push-Location $root
         try {
-            & go build -trimpath -buildvcs=false -ldflags $ldflags -o $Output ./cmd/relaybot
+            & go build "-modfile=go.release.mod" -trimpath -buildvcs=false -ldflags $ldflags -o $Output ./cmd/relaybot
             if ($LASTEXITCODE -ne 0) {
                 throw "go build failed for $Goos/$Goarch"
             }
@@ -51,7 +52,7 @@ function Build-Exe([string]$Goos, [string]$Goarch, [string]$Output, [bool]$Windo
     }
 }
 
-# 从 go.mod 的直接与间接依赖抓取许可文本，按模块路径和版本放入
+# 从 release modfile 的直接与间接依赖抓取许可文本，按模块路径和版本放入
 # licenses/<module>@<version>/。不使用手工副本，构建机只要能从模块缓存或
 # 代理取到依赖就能复现。
 function Copy-ModuleLicenses([string]$Destination) {
@@ -61,13 +62,13 @@ function Copy-ModuleLicenses([string]$Destination) {
         $oldWork = $env:GOWORK
         $env:GOWORK = "off"
         try {
-            & go mod download
+            & go mod download "-modfile=go.release.mod"
             if ($LASTEXITCODE -ne 0) {
                 throw "go mod download failed"
             }
-            $goMod = & go mod edit -json | ConvertFrom-Json
+            $goMod = & go mod edit "-modfile=go.release.mod" -json | ConvertFrom-Json
             foreach ($require in $goMod.Require) {
-                $row = & go list -m -f '{{.Path}}|{{.Version}}|{{.Dir}}' $require.Path
+                $row = & go list -m "-modfile=go.release.mod" -f '{{.Path}}|{{.Version}}|{{.Dir}}' $require.Path
                 if ($LASTEXITCODE -ne 0 -or -not $row) {
                     throw "cannot resolve module $($require.Path)"
                 }
@@ -129,6 +130,33 @@ function Get-Sha256([string]$Path) {
     } finally {
         $stream.Dispose()
     }
+}
+
+# 前置检查：发布物必须由 go.release.mod 构建，SDK 从已推送的公开 tag 解析。
+# 校验和文件 go.release.sum 由 `go mod tidy -modfile=go.release.mod` 生成，
+# 不存在或解析不到 SDK 版本时直接退出，避免带着本地 sdk/ 目录或错误版本打包。
+$releaseModPath = Join-Path $root "go.release.mod"
+$releaseSumPath = Join-Path $root "go.release.sum"
+if (-not (Test-Path -LiteralPath $releaseModPath)) {
+    throw "缺少 $releaseModPath：发布构建必须使用锁定公开 SDK tag 的 release modfile。"
+}
+if (-not (Test-Path -LiteralPath $releaseSumPath)) {
+    throw "缺少 $releaseSumPath：请先推送 SDK tag（如 sdk/v0.1.0），然后在仓库根目录执行 'go mod tidy -modfile=go.release.mod' 生成校验和文件。"
+}
+$oldWorkForCheck = $env:GOWORK
+$env:GOWORK = "off"
+try {
+    Push-Location $root
+    try {
+        $sdkReleaseVersion = & go list -m "-modfile=go.release.mod" -f '{{.Version}}' github.com/wisdomLei/relaybot/sdk 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $sdkReleaseVersion) {
+            throw "无法在 go.release.mod 中解析 github.com/wisdomLei/relaybot/sdk 的版本：请先推送 SDK tag（如 sdk/v0.1.0），再执行 'go mod tidy -modfile=go.release.mod' 生成 go.release.sum。"
+        }
+    } finally {
+        Pop-Location
+    }
+} finally {
+    $env:GOWORK = $oldWorkForCheck
 }
 
 Reset-Dir $stageRoot
