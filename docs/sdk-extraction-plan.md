@@ -10,7 +10,7 @@ C-002 最新提交 `feba9b6`（脚本错误码、semver、契约文档已落地�
    `channel` → `sdk/channel`，`channel/protocol` → `sdk/channel/protocol`，
    `channel/extension` → `sdk/channel/extension`。包名不变，适配器与宿主的标识符
    零改动，迁移只是 import 前缀替换。
-2. 最终 module path 建议 `github.com/relaybot/relaybot/sdk`（随 monorepo 的宿主
+2. 最终 module path 定为 `github.com/wisdomLei/relaybot/sdk`（随 monorepo 的宿主
    module 路径 + `/sdk`）。**必须在打第一个 tag 之前定死**，之后改名对所有第三方
    都是破坏性变更。
 3. 依赖方向：宿主 module `require` SDK（本地用 `replace ./sdk` / go.work），SDK 的
@@ -70,9 +70,9 @@ C-002 最新提交 `feba9b6`（脚本错误码、semver、契约文档已落地�
 ### 4.1 推荐布局
 
 ```text
-relaybot/                      # 宿主 module：github.com/relaybot/relaybot
+relaybot/                      # 宿主 module：github.com/wisdomLei/relaybot
 ├── go.mod
-├── sdk/                       # 嵌套 module：github.com/relaybot/relaybot/sdk
+├── sdk/                       # 嵌套 module：github.com/wisdomLei/relaybot/sdk
 │   ├── go.mod
 │   ├── channel/               # 包名 channel，原样迁入（types.go、blob.go）
 │   │   ├── protocol/          # 包名 protocol（frame/manifest/model）
@@ -114,11 +114,11 @@ module、宿主把内部类型嵌入 SDK 接口。CI 用 `go list -deps` 双向�
 ### 4.3 宿主如何“反向依赖 SDK”
 
 - 宿主 `go.mod` 增加：
-  `require github.com/relaybot/relaybot/sdk v0.1.0`，本地开发用
-  `replace github.com/relaybot/relaybot/sdk => ./sdk`；发布构建去掉 replace 或由
+  `require github.com/wisdomLei/relaybot/sdk v0.1.0`，本地开发用
+  `replace github.com/wisdomLei/relaybot/sdk => ./sdk`；发布构建去掉 replace 或由
   release 脚本注入 tag 版本。
 - `go.work` 增加 `use ./sdk`，方便三仓库 + SDK 同编。
-- 宿主所有 `relaybot/channel...` import 改为 `github.com/relaybot/relaybot/sdk/channel...`。
+- 宿主所有 `relaybot/channel...` import 改为 `github.com/wisdomLei/relaybot/sdk/channel...`。
   这是 62 个文件的机械改动；`gofmt` 后 diff 应只含 import 行。
 - 方向保证：因为宿主 module 与 SDK module 不同，SDK 想 import 宿主内部包必须显式
   加 require，而 `internal/` 规则又会拒绝外部 module 引用，双保险。
@@ -176,7 +176,7 @@ JS 运行时（`internal/scriptplugin`、runner）保持宿主内部，SDK 只�
 - SDK 用独立 semver，tag 形如 `sdk/v0.1.0`、`sdk/v0.2.0`；宿主 module 用自己的
   `v...` tag，两者互不绑定。
 - 宿主 `go.mod` 锁定精确 SDK 版本；宿主二进制不要求适配器使用同一 SDK 版本。
-- 第三方按 **SDK 版本** 编译：`go get github.com/relaybot/relaybot/sdk@v0.1.0`。
+- 第三方按 **SDK 版本** 编译：`go get github.com/wisdomLei/relaybot/sdk@v0.1.0`。
   运行时兼容性由扩展协议版本决定，不由 SDK 版本决定。
 
 ### 7.2 兼容规则
@@ -221,8 +221,8 @@ step 3 后适配器仍能用旧 workspace 构建，直到 step 4 才真正切断
   go.work
 ```
 
-- module path 定法：**宿主 module path + `/sdk`**。推荐宿主用
-  `github.com/relaybot/relaybot`，于是 SDK 是 `github.com/relaybot/relaybot/sdk`。
+- module path 定法：**宿主 module path + `/sdk`**。宿主 module path 为
+  `github.com/wisdomLei/relaybot`，于是 SDK 是 `github.com/wisdomLei/relaybot/sdk`。
   若最终 GitHub org/repo 不是这个，替换前缀即可，但必须在第一个 tag 前确定。
 - 嵌套 module 而非单 module 子目录：单 module 方案下第三方 `go get` SDK 会连带拉入
   宿主依赖（goja、SQLite 等），且能把 `internal/` 以外的宿主实现都 import 进来；
@@ -263,9 +263,9 @@ step 3 后适配器仍能用旧 workspace 构建，直到 step 4 才真正切断
 
 ## 12. 待决问题（需要项目负责人拍板）
 
-2026-12-06 项目负责人已定 2–5；1 待 owner 定，定了才动 step 1。
+2026-12-06 项目负责人已定 2–5；1 已由 owner 定案，step 1 已按此执行。
 
-1. **[待定]** SDK module path 的 org/repo 最终是什么？建议 `github.com/relaybot/relaybot/sdk`。
+1. **[已定]** SDK module path 的 org/repo 为 `github.com/wisdomLei/relaybot/sdk`。
    这是公开身份，改一次代价最大。
 2. **[已定]** 留在宿主仓库做嵌套 module，不独立仓库；tag `sdk/v0.1.0`，与 monorepo 方案一致。
 3. **[已定]** 适配器保留独立 module 并入 monorepo，不并进宿主 module；三个 module 的边界保持。
