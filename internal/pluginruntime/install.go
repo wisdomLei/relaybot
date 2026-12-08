@@ -136,6 +136,10 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	}
 	_, err = r.runner.Start(ctx, pluginrunner.StartRequest{
 		PluginID: pluginID, Entry: item.Entry, Args: item.Args, Env: env,
+		// Run from the package root, not the entry's directory: a bin/<x>.exe
+		// entry must still resolve package-root files such as plugin.json
+		// relative to its working directory. This mirrors adapterruntime.
+		WorkDir: pluginpkg.PackageDir(r.packages, pluginID, item.Version),
 		Runtime: runtimeName, Engine: item.Engine,
 		Limits: item.Limits, Permissions: item.RuntimePermissions,
 		// The runner registers the approved installer manifest unchanged so the

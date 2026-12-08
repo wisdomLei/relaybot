@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"relaybot/channel/protocol"
+	"relaybot/internal/pluginpkg"
 	"relaybot/internal/pluginrunner"
 )
 
@@ -129,6 +130,11 @@ func TestInstallStartStopWithRunner(t *testing.T) {
 	}
 	if !strings.HasPrefix(start.Entry, packages) {
 		t.Fatalf("entry %q is outside the package root", start.Entry)
+	}
+	// The runner launches the child with this directory: a bin/<x>.exe entry
+	// must still see the package root as its working directory.
+	if want := pluginpkg.PackageDir(packages, "demo", "1.2.0"); start.WorkDir != want {
+		t.Fatalf("start workdir = %q, want package root %q", start.WorkDir, want)
 	}
 
 	if err := runtime.StopInstalled(context.Background(), "demo"); err != nil {
@@ -290,6 +296,9 @@ func TestInstallAndStartScriptPackagePassesRuntimeMetadata(t *testing.T) {
 	}
 	if len(start.Manifest) == 0 {
 		t.Fatal("runner start has no approved manifest")
+	}
+	if want := pluginpkg.PackageDir(packages, "scripted", "2.0.0"); start.WorkDir != want {
+		t.Fatalf("script start workdir = %q, want package root %q", start.WorkDir, want)
 	}
 	if err := os.WriteFile(item.Entry, []byte("tampered"), 0o600); err != nil {
 		t.Fatal(err)
