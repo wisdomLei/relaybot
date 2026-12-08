@@ -2,14 +2,12 @@ package pluginruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/wisdomLei/relaybot/channel"
+	"github.com/wisdomLei/relaybot/internal/pkglifecycle"
 	"github.com/wisdomLei/relaybot/internal/pluginpkg"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 	"github.com/wisdomLei/relaybot/internal/store"
@@ -49,32 +47,32 @@ func (r *Runtime) PreviewPackage(zipPath string) (pluginpkg.Preview, error) {
 // starts the process; the administrator starts it explicitly after reviewing
 // the manifest.
 func (r *Runtime) InstallPackage(ctx context.Context, zipPath string) (store.PluginInstallation, error) {
-	r.installMu.Lock()
-	defer r.installMu.Unlock()
-	if r.packages == "" {
-		return store.PluginInstallation{}, fmt.Errorf("%w: plugin package directory is not configured", channel.ErrUnavailable)
-	}
-	pkg, err := pluginpkg.Install(zipPath, r.packages)
-	if err != nil {
-		return store.PluginInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
-	}
-	if err := pluginpkg.VerifyExecutable(pkg.Entry, pkg.ExecutableHash); err != nil {
-		return store.PluginInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
-	}
-	item := store.PluginInstallation{
-		PluginID: pkg.ID, Version: pkg.Version, DisplayName: pkg.DisplayName,
-		Entry: pkg.Entry, Args: pkg.Args, Env: pkg.Env, Autostart: pkg.Autostart,
-		Manifest: pkg.Manifest, PackageHash: pkg.PackageHash, ExecutableHash: pkg.ExecutableHash,
-		Runtime: pkg.Runtime, Engine: pkg.Engine,
-		Limits: pkg.Limits, RuntimePermissions: pkg.Permissions,
-	}
-	if r.store != nil {
-		if err := r.store.SavePluginInstallation(ctx, item); err != nil {
-			return store.PluginInstallation{}, err
-		}
-	}
-	r.logger.Info("plugin package installed", "plugin", pkg.ID, "version", pkg.Version)
-	return item, nil
+	return pkglifecycle.InstallPackage(ctx, &r.installMu, r.packages, "plugin", r.logger,
+		func() (store.PluginInstallation, error) {
+			pkg, err := pluginpkg.Install(zipPath, r.packages)
+			if err != nil {
+				return store.PluginInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
+			}
+			if err := pluginpkg.VerifyExecutable(pkg.Entry, pkg.ExecutableHash); err != nil {
+				return store.PluginInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
+			}
+			return store.PluginInstallation{
+				PluginID: pkg.ID, Version: pkg.Version, DisplayName: pkg.DisplayName,
+				Entry: pkg.Entry, Args: pkg.Args, Env: pkg.Env, Autostart: pkg.Autostart,
+				Manifest: pkg.Manifest, PackageHash: pkg.PackageHash, ExecutableHash: pkg.ExecutableHash,
+				Runtime: pkg.Runtime, Engine: pkg.Engine,
+				Limits: pkg.Limits, RuntimePermissions: pkg.Permissions,
+			}, nil
+		},
+		func(ctx context.Context, item store.PluginInstallation) error {
+			if r.store == nil {
+				return nil
+			}
+			return r.store.SavePluginInstallation(ctx, item)
+		},
+		func(item store.PluginInstallation) string { return item.PluginID },
+		func(item store.PluginInstallation) string { return item.Version },
+	)
 }
 
 // StartInstalled asks the runner to launch an installed package. The
@@ -116,13 +114,9 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	default:
 		return fmt.Errorf("%w: unsupported plugin runtime %q", channel.ErrInvalid, runtimeName)
 	}
-	env := make(map[string]string, len(item.Env)+3)
-	for key, value := range item.Env {
-		if strings.EqualFold(key, pluginrunner.GuardEnvKey) {
-			continue
-		}
-		env[key] = value
-	}
+	// The package's own env, minus RELAYBOT_GUARD_PORTS: that key is a startup
+	// guard hint for the runner, not child configuration.
+	env := pkglifecycle.CopyEnv(item.Env, pluginrunner.GuardEnvKey)
 	token := ""
 	if r.issueStartToken != nil {
 		token, err = r.issueStartToken(pluginID, startTokenTTL)
@@ -142,13 +136,11 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	if runtimeName == pluginpkg.RuntimeProcess {
 		// A process plugin is single-instance per id: kill an executable left
 		// behind by an earlier host/runner generation before launching, and
-		// refuse to start when a declared fixed port is still taken.
-		guard = &pluginrunner.GuardSpec{
-			Paths: []string{item.Entry},
-			Root:  filepath.Join(r.packages, pluginID),
-			Names: []string{filepath.Base(item.Entry)},
-			Ports: pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]),
-		}
+		// refuse to start when a declared fixed port is still taken. Plugins
+		// ship no private executables, so the guard is entry-only.
+		guard = pkglifecycle.BuildGuard(item.Entry, nil,
+			pluginpkg.PackageDir(r.packages, pluginID, item.Version),
+			pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]))
 	}
 	_, err = r.runner.Start(ctx, pluginrunner.StartRequest{
 		PluginID: pluginID, Entry: item.Entry, Args: item.Args, Env: env,
@@ -237,33 +229,8 @@ func (r *Runtime) ListInstalled(ctx context.Context) ([]store.PluginInstallation
 // the background at host startup; a failure for one plugin is logged and does
 // not stop the others.
 func (r *Runtime) StartAutostart(ctx context.Context) {
-	if !r.RunnerConfigured() {
-		return
-	}
-	items, err := r.ListInstalled(ctx)
-	if err != nil {
-		r.logger.Warn("list installed plugins", "error", err)
-		return
-	}
-	for _, item := range items {
-		if !item.Autostart {
-			continue
-		}
-		if err := r.StartInstalled(ctx, item.PluginID); err != nil {
-			r.logger.Warn("autostart plugin", "plugin", item.PluginID, "error", err)
-		}
-	}
-}
-
-// removePackageDir deletes an uninstalled package tree. It is separate from the
-// plugin data directory: uninstalling the software always removes the package.
-func (r *Runtime) removePackageDir(pluginID string) error {
-	if r.packages == "" {
-		return nil
-	}
-	path := filepath.Join(r.packages, pluginID)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return os.RemoveAll(path)
+	pkglifecycle.StartAutostart(ctx, "plugin", r.logger, r.RunnerConfigured, r.ListInstalled,
+		func(item store.PluginInstallation) bool { return item.Autostart },
+		func(item store.PluginInstallation) string { return item.PluginID },
+		r.StartInstalled)
 }

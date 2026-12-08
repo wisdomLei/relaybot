@@ -5,7 +5,6 @@ package adapterruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -19,6 +18,7 @@ import (
 	"github.com/wisdomLei/relaybot/channel"
 	"github.com/wisdomLei/relaybot/internal/adapterpkg"
 	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/pkglifecycle"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 	"github.com/wisdomLei/relaybot/internal/store"
 )
@@ -119,33 +119,33 @@ func (r *Runtime) PreviewPackage(zipPath string) (adapterpkg.Preview, error) {
 // InstallPackage extracts a validated adapter package and records it.
 // Installation never starts the process.
 func (r *Runtime) InstallPackage(ctx context.Context, zipPath string) (store.AdapterInstallation, error) {
-	r.installMu.Lock()
-	defer r.installMu.Unlock()
-	if r.packages == "" {
-		return store.AdapterInstallation{}, fmt.Errorf("%w: adapter package directory is not configured", channel.ErrUnavailable)
-	}
-	pkg, err := adapterpkg.Install(zipPath, r.packages)
-	if err != nil {
-		return store.AdapterInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
-	}
-	if err := adapterpkg.VerifyExecutable(pkg.Entry, pkg.ExecutableHash); err != nil {
-		return store.AdapterInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
-	}
-	item := store.AdapterInstallation{
-		AdapterID: pkg.ID, Version: pkg.Version, DisplayName: pkg.DisplayName,
-		Entry: pkg.Entry, Args: pkg.Args, Env: pkg.Env, Autostart: pkg.Autostart,
-		Manifest: pkg.Manifest, PackageHash: pkg.PackageHash,
-		ExecutableHash: pkg.ExecutableHash,
-		PlatformOS:     pkg.Platform.OS, PlatformArch: pkg.Platform.Arch,
-		Private: pkg.Private,
-	}
-	if r.store != nil {
-		if err := r.store.SaveAdapterInstallation(ctx, item); err != nil {
-			return store.AdapterInstallation{}, err
-		}
-	}
-	r.logger.Info("adapter package installed", "adapter", pkg.ID, "version", pkg.Version)
-	return item, nil
+	return pkglifecycle.InstallPackage(ctx, &r.installMu, r.packages, "adapter", r.logger,
+		func() (store.AdapterInstallation, error) {
+			pkg, err := adapterpkg.Install(zipPath, r.packages)
+			if err != nil {
+				return store.AdapterInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
+			}
+			if err := adapterpkg.VerifyExecutable(pkg.Entry, pkg.ExecutableHash); err != nil {
+				return store.AdapterInstallation{}, fmt.Errorf("%w: %v", channel.ErrInvalid, err)
+			}
+			return store.AdapterInstallation{
+				AdapterID: pkg.ID, Version: pkg.Version, DisplayName: pkg.DisplayName,
+				Entry: pkg.Entry, Args: pkg.Args, Env: pkg.Env, Autostart: pkg.Autostart,
+				Manifest: pkg.Manifest, PackageHash: pkg.PackageHash,
+				ExecutableHash: pkg.ExecutableHash,
+				PlatformOS:     pkg.Platform.OS, PlatformArch: pkg.Platform.Arch,
+				Private: pkg.Private,
+			}, nil
+		},
+		func(ctx context.Context, item store.AdapterInstallation) error {
+			if r.store == nil {
+				return nil
+			}
+			return r.store.SaveAdapterInstallation(ctx, item)
+		},
+		func(item store.AdapterInstallation) string { return item.AdapterID },
+		func(item store.AdapterInstallation) string { return item.Version },
+	)
 }
 
 // StartInstalled asks the runner to launch an installed adapter. The runner key
@@ -187,15 +187,9 @@ func (r *Runtime) StartInstalled(ctx context.Context, adapterID string) error {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return fmt.Errorf("create adapter data directory: %w", err)
 	}
-	env := make(map[string]string, len(item.Env)+7)
-	for name, value := range item.Env {
-		// RELAYBOT_GUARD_PORTS is a startup guard hint for the runner, not
-		// child configuration.
-		if strings.EqualFold(name, pluginrunner.GuardEnvKey) {
-			continue
-		}
-		env[name] = value
-	}
+	// The package's own env, minus RELAYBOT_GUARD_PORTS: that key is a startup
+	// guard hint for the runner, not child configuration.
+	env := pkglifecycle.CopyEnv(item.Env, pluginrunner.GuardEnvKey)
 	// These keys are host-owned: a package cannot point its process at another
 	// host, impersonate another adapter, or escape its package/data directory.
 	// The legacy extension keys are what existing adapters already read; the
@@ -222,39 +216,12 @@ func (r *Runtime) StartInstalled(ctx context.Context, adapterID string) error {
 		// runtimes or relative data paths stay inside the installed package.
 		WorkDir: packageDir,
 		// An empty Runtime means the default process runtime. Adapter packages
-		// always launch their public entry as a child executable.
-		Guard: adapterGuard(item, packageDir),
+		// always launch their public entry as a child executable. The guard
+		// covers the entry, every private executable and the declared ports.
+		Guard: pkglifecycle.BuildGuard(item.Entry, item.Private, packageDir,
+			pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey])),
 	})
 	return err
-}
-
-// adapterGuard tells the runner which leftovers would be a duplicate of this
-// adapter: its entry executable, every private executable it ships (the
-// platform core such as golem-core), any executable with the same base name
-// under the adapter's package directory (an older installed version), and any
-// fixed ports the package declares through RELAYBOT_GUARD_PORTS. The runner
-// kills a stale match before starting, so two adapters cannot register at the
-// same time, and refuses to start when a declared port is still taken.
-func adapterGuard(item store.AdapterInstallation, packageDir string) *pluginrunner.GuardSpec {
-	paths := []string{item.Entry}
-	names := []string{filepath.Base(item.Entry)}
-	for _, entry := range item.Private {
-		relative := filepath.Clean(filepath.FromSlash(entry))
-		if relative == "." || relative == ".." ||
-			strings.HasPrefix(relative, ".."+string(filepath.Separator)) ||
-			filepath.IsAbs(relative) {
-			continue
-		}
-		candidate := filepath.Join(packageDir, relative)
-		paths = append(paths, candidate)
-		names = append(names, filepath.Base(candidate))
-	}
-	return &pluginrunner.GuardSpec{
-		Paths: paths,
-		Root:  filepath.Dir(packageDir),
-		Names: names,
-		Ports: pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]),
-	}
 }
 
 // StopInstalled asks a live adapter session to exit, then has the runner
@@ -341,22 +308,10 @@ func (r *Runtime) ListInstalled(ctx context.Context) ([]store.AdapterInstallatio
 // the background at host startup; a failure for one adapter is logged and does
 // not stop the others.
 func (r *Runtime) StartAutostart(ctx context.Context) {
-	if !r.RunnerConfigured() {
-		return
-	}
-	items, err := r.ListInstalled(ctx)
-	if err != nil {
-		r.logger.Warn("list installed adapters", "error", err)
-		return
-	}
-	for _, item := range items {
-		if !item.Autostart {
-			continue
-		}
-		if err := r.StartInstalled(ctx, item.AdapterID); err != nil {
-			r.logger.Warn("autostart adapter", "adapter", item.AdapterID, "error", err)
-		}
-	}
+	pkglifecycle.StartAutostart(ctx, "adapter", r.logger, r.RunnerConfigured, r.ListInstalled,
+		func(item store.AdapterInstallation) bool { return item.Autostart },
+		func(item store.AdapterInstallation) string { return item.AdapterID },
+		r.StartInstalled)
 }
 
 // UninstallAdapter stops a live adapter, disposes its private data directory and
@@ -399,10 +354,11 @@ func (r *Runtime) UninstallAdapter(ctx context.Context, adapterID, disposition s
 			return fmt.Errorf("stop adapter process: %w", err)
 		}
 	}
-	if err := r.uninstallData(adapterID, disposition); err != nil {
+	if err := pkglifecycle.DisposeData(r.data, adapterID, disposition,
+		"adapter-archive", "adapter"); err != nil {
 		return err
 	}
-	if err := r.removePackageDir(adapterID); err != nil {
+	if err := pkglifecycle.RemovePackageDir(r.packages, adapterID); err != nil {
 		return err
 	}
 	if r.store != nil {
@@ -469,62 +425,11 @@ func (r *Runtime) waitSessionGone(ctx context.Context, adapterID string) error {
 	if wait <= 0 {
 		wait = adapterShutdownWait
 	}
-	deadline := time.Now().Add(wait)
-	for {
-		if !r.sessionOnline(adapterID) {
-			return nil
-		}
-		if time.Now().After(deadline) {
+	return pkglifecycle.WaitSessionGone(ctx, func() bool { return r.sessionOnline(adapterID) },
+		wait, adapterRemovalPoll, func() error {
 			return fmt.Errorf("%w: adapter %q is still online; stop its process and retry",
 				channel.ErrUnavailable, adapterID)
-		}
-		timer := time.NewTimer(adapterRemovalPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func (r *Runtime) uninstallData(adapterID, disposition string) error {
-	source := filepath.Join(r.data, adapterID)
-	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("inspect adapter data: %w", err)
-	}
-	switch disposition {
-	case UninstallKeep:
-		return nil
-	case UninstallArchive:
-		root := filepath.Join(filepath.Dir(r.data), "adapter-archive")
-		if err := os.MkdirAll(root, 0o700); err != nil {
-			return fmt.Errorf("create archive directory: %w", err)
-		}
-		target := filepath.Join(root, adapterID+"-"+time.Now().Format("20060102-150405"))
-		if err := os.Rename(source, target); err != nil {
-			return fmt.Errorf("archive adapter data: %w", err)
-		}
-		return nil
-	default:
-		if err := os.RemoveAll(source); err != nil {
-			return fmt.Errorf("delete adapter data: %w", err)
-		}
-		return nil
-	}
-}
-
-func (r *Runtime) removePackageDir(adapterID string) error {
-	if r.packages == "" {
-		return nil
-	}
-	path := filepath.Join(r.packages, adapterID)
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return os.RemoveAll(path)
+		})
 }
 
 func (r *Runtime) adapterHostURL() string {

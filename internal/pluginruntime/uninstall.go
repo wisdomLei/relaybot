@@ -2,15 +2,13 @@ package pluginruntime
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 
 	"github.com/wisdomLei/relaybot/channel"
 	"github.com/wisdomLei/relaybot/internal/extserver"
+	"github.com/wisdomLei/relaybot/internal/pkglifecycle"
 )
 
 // Uninstall data dispositions. Uninstall never touches messages, conversations,
@@ -57,10 +55,11 @@ func (r *Runtime) UninstallPlugin(ctx context.Context, pluginID, disposition str
 		}
 	}
 
-	if err := r.uninstallData(pluginID, disposition); err != nil {
+	if err := pkglifecycle.DisposeData(r.data, pluginID, disposition,
+		"plugin-archive", "plugin"); err != nil {
 		return err
 	}
-	if err := r.removePackageDir(pluginID); err != nil {
+	if err := pkglifecycle.RemovePackageDir(r.packages, pluginID); err != nil {
 		return err
 	}
 	if r.store != nil {
@@ -77,54 +76,15 @@ func (r *Runtime) waitPluginGone(ctx context.Context, pluginID string) error {
 	if wait <= 0 {
 		wait = pluginShutdownWait
 	}
-	deadline := time.Now().Add(wait)
-	for {
+	return pkglifecycle.WaitSessionGone(ctx, func() bool {
 		r.mu.RLock()
+		defer r.mu.RUnlock()
 		_, online := r.sessions[pluginID]
-		r.mu.RUnlock()
-		if !online {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%w: plugin %q is still online; stop its process and retry",
-				channel.ErrUnavailable, pluginID)
-		}
-		timer := time.NewTimer(pluginRemovalPoll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return ctx.Err()
-		case <-timer.C:
-		}
-	}
-}
-
-func (r *Runtime) uninstallData(pluginID, disposition string) error {
-	source := filepath.Join(r.data, pluginID)
-	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
-		return fmt.Errorf("inspect plugin data: %w", err)
-	}
-	switch disposition {
-	case UninstallKeep:
-		return nil
-	case UninstallArchive:
-		root := filepath.Join(filepath.Dir(r.data), "plugin-archive")
-		if err := os.MkdirAll(root, 0o700); err != nil {
-			return fmt.Errorf("create archive directory: %w", err)
-		}
-		target := filepath.Join(root, pluginID+"-"+time.Now().Format("20060102-150405"))
-		if err := os.Rename(source, target); err != nil {
-			return fmt.Errorf("archive plugin data: %w", err)
-		}
-		return nil
-	default:
-		if err := os.RemoveAll(source); err != nil {
-			return fmt.Errorf("delete plugin data: %w", err)
-		}
-		return nil
-	}
+		return online
+	}, wait, pluginRemovalPoll, func() error {
+		return fmt.Errorf("%w: plugin %q is still online; stop its process and retry",
+			channel.ErrUnavailable, pluginID)
+	})
 }
 
 // PluginSessionFor exposes the live session for lifecycle control. The panel
