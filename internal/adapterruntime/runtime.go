@@ -189,6 +189,11 @@ func (r *Runtime) StartInstalled(ctx context.Context, adapterID string) error {
 	}
 	env := make(map[string]string, len(item.Env)+7)
 	for name, value := range item.Env {
+		// RELAYBOT_GUARD_PORTS is a startup guard hint for the runner, not
+		// child configuration.
+		if strings.EqualFold(name, pluginrunner.GuardEnvKey) {
+			continue
+		}
 		env[name] = value
 	}
 	// These keys are host-owned: a package cannot point its process at another
@@ -218,8 +223,38 @@ func (r *Runtime) StartInstalled(ctx context.Context, adapterID string) error {
 		WorkDir: packageDir,
 		// An empty Runtime means the default process runtime. Adapter packages
 		// always launch their public entry as a child executable.
+		Guard: adapterGuard(item, packageDir),
 	})
 	return err
+}
+
+// adapterGuard tells the runner which leftovers would be a duplicate of this
+// adapter: its entry executable, every private executable it ships (the
+// platform core such as golem-core), any executable with the same base name
+// under the adapter's package directory (an older installed version), and any
+// fixed ports the package declares through RELAYBOT_GUARD_PORTS. The runner
+// kills a stale match before starting, so two adapters cannot register at the
+// same time, and refuses to start when a declared port is still taken.
+func adapterGuard(item store.AdapterInstallation, packageDir string) *pluginrunner.GuardSpec {
+	paths := []string{item.Entry}
+	names := []string{filepath.Base(item.Entry)}
+	for _, entry := range item.Private {
+		relative := filepath.Clean(filepath.FromSlash(entry))
+		if relative == "." || relative == ".." ||
+			strings.HasPrefix(relative, ".."+string(filepath.Separator)) ||
+			filepath.IsAbs(relative) {
+			continue
+		}
+		candidate := filepath.Join(packageDir, relative)
+		paths = append(paths, candidate)
+		names = append(names, filepath.Base(candidate))
+	}
+	return &pluginrunner.GuardSpec{
+		Paths: paths,
+		Root:  filepath.Dir(packageDir),
+		Names: names,
+		Ports: pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]),
+	}
 }
 
 // StopInstalled asks a live adapter session to exit, then has the runner

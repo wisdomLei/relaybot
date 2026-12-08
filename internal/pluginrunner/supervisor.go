@@ -46,6 +46,10 @@ type Supervisor struct {
 	mu    sync.Mutex
 	procs map[string]*managed
 	specs map[string]StartRequest
+	// group owns the platform process-group/job that collects every child this
+	// runner starts. On Windows it is the Job Object that kills the whole tree
+	// when the runner exits, however it exits.
+	group *childGroup
 	// scriptStarter and newCommand are test seams; production uses the JS
 	// engine and exec.Command.
 	scriptStarter func(request StartRequest, logFile *os.File, logger *slog.Logger) (scriptHandle, error)
@@ -150,6 +154,7 @@ func NewSupervisor(root, logs, token string, logger *slog.Logger) *Supervisor {
 		procs:      make(map[string]*managed),
 		specs:      make(map[string]StartRequest),
 		newCommand: exec.Command,
+		group:      newChildGroup(logger),
 	}
 }
 
@@ -285,6 +290,11 @@ func (s *Supervisor) startProcess(ctx context.Context, request StartRequest, ent
 		delete(s.procs, request.PluginID)
 		delete(s.specs, request.PluginID)
 	}
+	if err := s.guardStale(request); err != nil {
+		s.log.Error("refuse plugin start", "plugin", request.PluginID, "error", err)
+		s.mu.Unlock()
+		return Status{}, err
+	}
 	logFile, err := s.openLog(request.PluginID)
 	if err != nil {
 		s.mu.Unlock()
@@ -302,11 +312,19 @@ func (s *Supervisor) startProcess(ctx context.Context, request StartRequest, ent
 	cmd.Env = childEnvironment(request.Env)
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
-	// On Windows hide the child's console window; this is the single start
-	// path shared by adapters and process plugins, so both are covered. It is
-	// a no-op on other platforms.
-	configureHidden(cmd)
+	// On Windows hide the child's console window and, when a Job Object is
+	// available, start it suspended so it can be assigned before it runs. This
+	// is the single start path shared by adapters and process plugins, so both
+	// are covered. It is a no-op on other platforms.
+	s.group.prepareChild(cmd)
 	if err := cmd.Start(); err != nil {
+		logFile.Close()
+		s.mu.Unlock()
+		return Status{}, fmt.Errorf("start plugin: %w", err)
+	}
+	if err := s.group.attachChild(cmd); err != nil {
+		_ = terminateTree(cmd)
+		_ = cmd.Wait()
 		logFile.Close()
 		s.mu.Unlock()
 		return Status{}, fmt.Errorf("start plugin: %w", err)
@@ -320,6 +338,53 @@ func (s *Supervisor) startProcess(ctx context.Context, request StartRequest, ent
 	go s.wait(request.PluginID, proc)
 	s.log.Info("plugin process started", "plugin", request.PluginID, "pid", cmd.Process.Pid)
 	return status, nil
+}
+
+// guardStale refuses to launch a process while a stale copy of the same
+// adapter/plugin (or one of its private executables) is still alive, or while a
+// fixed port the package needs is already listening. Both cases produce two
+// instances fighting over the same registration or port, which is exactly the
+// flap item 139 fixed. Stale matches from an earlier generation are killed
+// first; whatever survives is a hard error. The caller holds the supervisor
+// lock.
+func (s *Supervisor) guardStale(request StartRequest) error {
+	if request.Guard == nil {
+		return nil
+	}
+	managed := make(map[int]bool, len(s.procs))
+	for _, proc := range s.procs {
+		if proc.cmd != nil && proc.cmd.Process != nil {
+			managed[proc.cmd.Process.Pid] = true
+		}
+	}
+	stale, err := staleProcesses(request.Guard, managed)
+	if err != nil {
+		return fmt.Errorf("scan stale plugin instances: %w", err)
+	}
+	if err := killStaleInstances(s.log, stale); err != nil {
+		return err
+	}
+	// Windows can hold a listener a moment after its process is gone. Give a
+	// stale instance's port a short grace period before declaring it busy.
+	deadline := time.Now().Add(3 * time.Second)
+	var busy []string
+	for {
+		busy = busy[:0]
+		for _, port := range request.Guard.Ports {
+			if portInUse(port) {
+				busy = append(busy, port)
+			}
+		}
+		if len(busy) == 0 || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(busy) > 0 {
+		return fmt.Errorf("port %s is already in use; refusing to start %s so two instances cannot fight over it",
+			strings.Join(busy, ", "), request.PluginID)
+	}
+	return nil
 }
 
 // startScript starts an in-process engine instance. It never spawns a child
@@ -487,6 +552,50 @@ func (s *Supervisor) wait(pluginID string, proc *managed) {
 	s.log.Info("plugin process exited", "plugin", pluginID, "code", code)
 }
 
+// Shutdown terminates every managed process and closes the job that owns their
+// descendants. The runner calls it from its own shutdown path; when the runner
+// is killed instead, closing the process closes the job handle and the OS kills
+// the same set. Safe to call more than once.
+func (s *Supervisor) Shutdown() {
+	if !terminateChildTrees {
+		// Non-Windows keeps its previous runner-exit behaviour unchanged.
+		return
+	}
+	s.mu.Lock()
+	procs := make([]*managed, 0, len(s.procs))
+	for _, proc := range s.procs {
+		procs = append(procs, proc)
+	}
+	s.mu.Unlock()
+	for _, proc := range procs {
+		if proc.cmd == nil || proc.cmd.Process == nil {
+			continue
+		}
+		pid := proc.cmd.Process.Pid
+		if err := terminateTree(proc.cmd); err != nil {
+			s.log.Warn("terminate plugin process", "pid", pid, "error", err)
+		}
+	}
+	s.group.close()
+	// Give the tree kills a moment to land so the caller exits only after the
+	// children released their ports and files.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		remaining := 0
+		for _, proc := range procs {
+			if proc.running() {
+				remaining++
+			}
+		}
+		s.mu.Unlock()
+		if remaining == 0 {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
 // Stop ends the plugin instance. A graceful shutdown is the host's job (it owns
 // the extension session); the runner only terminates what remains. A script
 // instance is cancelled, given a short grace period, and then closed.
@@ -522,12 +631,11 @@ func (s *Supervisor) Stop(ctx context.Context, pluginID string) (Status, error) 
 		s.stopScript(ctx, pluginID, proc, handle, cancel)
 		return s.finalStatus(pluginID, proc), nil
 	}
-	pid := proc.cmd.Process.Pid
 	proc.beginStopping()
 	s.mu.Unlock()
 
 	if runtime.GOOS == "windows" {
-		_ = exec.CommandContext(ctx, "taskkill", "/PID", strconv.Itoa(pid), "/T", "/F").Run()
+		_ = terminateTree(proc.cmd)
 	} else {
 		_ = proc.cmd.Process.Signal(os.Interrupt)
 		deadline := time.Now().Add(stopGrace)

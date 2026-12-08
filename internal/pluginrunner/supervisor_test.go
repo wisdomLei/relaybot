@@ -87,11 +87,23 @@ func TestStartDispatchesScriptWithoutChildExecutable(t *testing.T) {
 	if !status.Running || status.PID != 0 {
 		t.Fatalf("status = %+v", status)
 	}
-	fake.mu.Lock()
-	started := fake.started
-	fake.mu.Unlock()
-	if started != 1 {
-		t.Fatalf("script starter calls = %d", started)
+	// runScript starts in its own goroutine, so the fake may not have entered
+	// Run by the time Start returns. Wait briefly instead of reading a race.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		fake.mu.Lock()
+		started := fake.started
+		fake.mu.Unlock()
+		if started == 1 {
+			break
+		}
+		if started > 1 {
+			t.Fatalf("script starter calls = %d", started)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("script starter calls = %d", started)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := supervisor.Start(context.Background(), scriptStartRequest("demo", entry)); err == nil {
 		t.Fatal("second start was accepted")

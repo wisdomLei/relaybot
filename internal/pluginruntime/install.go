@@ -118,6 +118,9 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	}
 	env := make(map[string]string, len(item.Env)+3)
 	for key, value := range item.Env {
+		if strings.EqualFold(key, pluginrunner.GuardEnvKey) {
+			continue
+		}
 		env[key] = value
 	}
 	token := ""
@@ -135,6 +138,18 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 	if token != "" {
 		env["RELAYBOT_BOOTSTRAP_TOKEN"] = token
 	}
+	var guard *pluginrunner.GuardSpec
+	if runtimeName == pluginpkg.RuntimeProcess {
+		// A process plugin is single-instance per id: kill an executable left
+		// behind by an earlier host/runner generation before launching, and
+		// refuse to start when a declared fixed port is still taken.
+		guard = &pluginrunner.GuardSpec{
+			Paths: []string{item.Entry},
+			Root:  filepath.Join(r.packages, pluginID),
+			Names: []string{filepath.Base(item.Entry)},
+			Ports: pluginrunner.ParseGuardPorts(item.Env[pluginrunner.GuardEnvKey]),
+		}
+	}
 	_, err = r.runner.Start(ctx, pluginrunner.StartRequest{
 		PluginID: pluginID, Entry: item.Entry, Args: item.Args, Env: env,
 		Runtime: runtimeName, Engine: item.Engine,
@@ -142,6 +157,7 @@ func (r *Runtime) StartInstalled(ctx context.Context, pluginID string) error {
 		// The runner registers the approved installer manifest unchanged so the
 		// host sees exactly the same plugin session as a native plugin.
 		Manifest: append([]byte(nil), item.Manifest...),
+		Guard:    guard,
 	})
 	return err
 }

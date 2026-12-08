@@ -46,6 +46,11 @@ type Supervisor struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	started bool
+
+	// group owns the platform job that collects the shell's children. On
+	// Windows it is the Job Object that kills the runner's whole process tree
+	// when the shell exits, however it exits.
+	group *childGroup
 }
 
 type child struct {
@@ -70,6 +75,7 @@ func NewSupervisor(logger *slog.Logger) *Supervisor {
 		backoff:  DefaultBackoff,
 		health:   60 * time.Second,
 		children: map[string]*child{},
+		group:    newChildGroup(logger),
 	}
 }
 
@@ -142,7 +148,7 @@ func (s *Supervisor) run(c *child) {
 		if s.ctx.Err() != nil || c.isStopping() {
 			return
 		}
-		cmd, closer, err := spawnChild(c.spec)
+		cmd, closer, err := s.spawnChild(c.spec)
 		if err != nil {
 			failures++
 			c.setFailures(failures)
@@ -193,7 +199,7 @@ func (s *Supervisor) sleep(failures int) bool {
 	}
 }
 
-func spawnChild(spec ChildSpec) (*exec.Cmd, func(), error) {
+func (s *Supervisor) spawnChild(spec ChildSpec) (*exec.Cmd, func(), error) {
 	file, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", spec.LogPath, err)
@@ -202,8 +208,16 @@ func spawnChild(spec ChildSpec) (*exec.Cmd, func(), error) {
 	cmd.Env = append(os.Environ(), spec.Env...)
 	cmd.Stdout = file
 	cmd.Stderr = file
-	configureChild(cmd, spec.NewProcessGroup)
+	s.group.prepareChild(cmd, spec.NewProcessGroup)
 	if err := cmd.Start(); err != nil {
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("start %s: %w", spec.Exe, err)
+	}
+	if err := s.group.attachChild(cmd); err != nil {
+		// Never leave a half-started child outside the job: kill its tree and
+		// reap it before reporting the start failure.
+		_ = killChildTree(cmd)
+		_ = cmd.Wait()
 		_ = file.Close()
 		return nil, nil, fmt.Errorf("start %s: %w", spec.Exe, err)
 	}
@@ -267,7 +281,7 @@ func (s *Supervisor) StopChild(name string, graceful bool, timeout time.Duration
 			}
 		}
 	}
-	if err := killChildProcess(cmd); err != nil {
+	if err := killChildTree(cmd); err != nil {
 		return fmt.Errorf("stop child %s: %w", name, err)
 	}
 	if waitChannel(exitCh, timeout) {
@@ -298,7 +312,9 @@ func (s *Supervisor) StopAll(timeout time.Duration) {
 	}
 	for _, c := range entries {
 		if cmd, _ := c.current(); cmd != nil && cmd.Process != nil {
-			_ = killChildProcess(cmd)
+			// Kill the whole tree: a runner may have started adapters which in
+			// turn started their own platform core.
+			_ = killChildTree(cmd)
 		}
 	}
 	done := make(chan struct{})
@@ -308,15 +324,19 @@ func (s *Supervisor) StopAll(timeout time.Duration) {
 	}()
 	if timeout <= 0 {
 		<-done
-		return
+	} else {
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		select {
+		case <-done:
+		case <-timer.C:
+			s.logger.Error("supervisor shutdown timed out")
+		}
 	}
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		s.logger.Error("supervisor shutdown timed out")
-	}
+	// Closing the job is the last-resort cleanup: it covers a child that
+	// ignored the tree kill or escaped it (and, on a hard process exit, the OS
+	// closes the same handle).
+	s.group.close()
 }
 
 // Stats snapshots every child.

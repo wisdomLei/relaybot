@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -256,6 +257,11 @@ func requestShutdown(ctx context.Context, listen, token string) error {
 }
 
 func pickRunnerListen() string {
+	// Local debugging/tests use an isolated port so they never take the
+	// production runner address. Unset keeps the historical picker unchanged.
+	if value := strings.TrimSpace(os.Getenv("RELAYBOT_DESKTOP_RUNNER_LISTEN")); value != "" {
+		return value
+	}
 	const preferred = "127.0.0.1:8791"
 	if listener, err := net.Listen("tcp", preferred); err == nil {
 		addr := listener.Addr().String()

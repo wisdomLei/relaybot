@@ -61,6 +61,11 @@ func RunRunner(parent context.Context) error {
 	}()
 	logger.Info("plugin runner listening", "addr", listen, "package_root", root,
 		"log_dir", logs, "plugin_data_dir", dataRoot)
+	// The runner owns the processes it launched. Terminate them before the
+	// process exits so adapters (and the platform cores they spawn) do not
+	// become orphans. A hard kill skips this line, but the Job Object the
+	// supervisor assigned them to is closed by the OS when the process dies.
+	defer supervisor.Shutdown()
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
