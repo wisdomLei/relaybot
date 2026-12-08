@@ -56,9 +56,10 @@ type Config struct {
 	ExtRemoteAllowlist []string
 	ListenAddr         string
 	PublicBaseURL      string
-	// PluginRunnerURL is the loopback address of relaybot-plugin-runner. Empty
-	// disables start/stop/restart: installed packages stay offline and the panel
-	// tells the administrator to start the plugin manually.
+	// PluginRunnerURL is the loopback address of the plugin runner (the host
+	// binary's --mode=runner). Empty disables start/stop/restart: installed
+	// packages stay offline and the panel tells the administrator to start the
+	// plugin manually.
 	PluginRunnerURL   string
 	PluginRunnerToken string
 	// PackageRoot holds every installed code package, split by type:

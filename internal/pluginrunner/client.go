@@ -1,6 +1,7 @@
 // Package pluginrunner is the host-side client and the runner-side supervisor
-// for relaybot-plugin-runner. The host installs packages and records them; the
-// runner owns process start/stop/restart, stdout/stderr capture and logs.
+// for the plugin runner (the host binary's --mode=runner). The host installs
+// packages and records them; the runner owns process start/stop/restart,
+// stdout/stderr capture and logs.
 package pluginrunner
 
 import (

@@ -250,8 +250,6 @@ GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build ./...
 ```text
 relaybot/
   cmd/relaybot/                用户入口：桌面壳 / --mode=host / --mode=runner
-  cmd/relaybot-desktop/        桌面壳的独立开发入口（发行包不单独分发）
-  cmd/relaybot-plugin-runner/  runner 的兼容入口（等价于 --mode=runner）
   channel/                     平台无关的统一模型、能力矩阵、blob 与扩展协议类型
   channel/protocol/            扩展协议清单、帧与错误映射
   channel/extension/           适配器侧的扩展协议客户端

@@ -472,7 +472,7 @@ data/plugins/<plugin-id>/
   具体约定见 6.1。
 - 事件、命令、结果、工具结果都有大小上限。
 - 跨不可信网络必须使用 TLS 或 SSH 隧道。
-- 插件进程默认由外部监督；宿主也可以选配 `relaybot-plugin-runner` 托管已安装的
+- 插件进程默认由外部监督；宿主也可以选配 runner（宿主可执行文件的 `--mode=runner`）托管已安装的
   插件包，见第 11 节。宿主自身从不直接拉起插件进程。
 - 插件崩溃或持续失败时，宿主移除其触发器和工具，并在面板显示原因。
 
@@ -661,8 +661,8 @@ try {
 
 ### 11.3 runner
 
-`relaybot-plugin-runner` 是独立二进制（本仓库 `cmd/relaybot-plugin-runner`），
-通过回环 HTTP 控制进程。进程插件由它拉起子进程；脚本插件在它的 goja 沙箱里执行，
+runner 是宿主可执行文件的 `--mode=runner` 模式，不再单独分发二进制；它通过回环
+HTTP 控制进程。进程插件由它拉起子进程；脚本插件在它的 goja 沙箱里执行，
 不产生子进程。它不感知权限、设置或审计，这些都在宿主。
 
 | 环境变量 | 说明 |
@@ -805,7 +805,7 @@ relaybot spec --json
 | 设置 schema 的数组/嵌套对象 JSON 编辑提交 | 已实现 |
 | 插件包安装、预览、哈希校验 | 已实现 |
 | runner 启动插件的运行时清单与安装清单严格核对 | 已实现 |
-| `relaybot-plugin-runner` 进程托管与日志 | 已实现 |
+| runner（`--mode=runner`）进程托管与日志 | 已实现 |
 | 插件卸载（保留/归档/清除数据目录） | 已实现 |
 | `history.query/get` 的 @ 关系与完整引用 | 已实现 |
 | limits / 标识符规范导出（`relaybot limits --json`、`relaybot spec --json`） | 已实现 |

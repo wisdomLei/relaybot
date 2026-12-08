@@ -46,7 +46,7 @@
 
 `POST /v1/register`，请求头 `Authorization: Bearer <bootstrap-token>`。
 
-插件还接受由宿主签发的**插件启动令牌**：`relaybot-plugin-runner` 启动已安装插件时
+插件还接受由宿主签发的**插件启动令牌**：runner（宿主可执行文件的 `--mode=runner`）启动已安装插件时
 注入 `RELAYBOT_BOOTSTRAP_TOKEN`，该令牌短期有效、绑定插件 `id`、只能成功注册一次。
 用启动令牌注册时，清单 `id` 必须与令牌绑定的一致；用普通引导令牌注册的插件仍按
 原有流程处理。两种令牌都只在注册请求里使用，注册成功后换发 session token。
