@@ -35,9 +35,13 @@ credentials.json
 *.zip
 *.exe
 
-# 本机脚本：只入库发布构建脚本与其 Linux 安装文件，其余留在本机
+# 本机脚本：入库发布构建脚本、开发构建入口与其 Linux 安装文件，
+# 其余本机调试脚本与部署配置留在本机
 scripts/*
 !scripts/build-release.ps1
+!scripts/Makefile
+!scripts/build.sh
+!scripts/build.ps1
 !scripts/linux/
 
 # 测试与编辑器生成的文件

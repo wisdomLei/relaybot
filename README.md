@@ -89,21 +89,33 @@ git clone https://github.com/wisdomLei/relaybot.git
 cd relaybot
 ```
 
+构建入口都在 `scripts/`：
+
+| 入口 | 用途 |
+| --- | --- |
+| `make -f scripts/Makefile build` | 开发构建（规范入口，输出到 `dist/`） |
+| `sh scripts/build.sh` | macOS / Linux 便捷包装 |
+| `.\scripts\build.ps1` | Windows 便捷包装 |
+| `pwsh -NoProfile -File ./scripts/build-release.ps1 -Version <version>` | 发行包（见下文「部署」） |
+
 Windows：
 
 ```powershell
-go build -o RelayBot.exe ./cmd/relaybot
-.\RelayBot.exe
+.\scripts\build.ps1
+.\dist\relaybot.exe
 ```
 
 Linux / macOS：
 
 ```bash
-go build -o relaybot ./cmd/relaybot
-./relaybot            # 非 Windows 默认前台运行 host
+sh scripts/build.sh
+./dist/relaybot       # 非 Windows 默认前台运行 host
 # 或显式指定：
-./relaybot --mode=host
+./dist/relaybot --mode=host
 ```
+
+三个开发入口都只构建 `./cmd/relaybot`，使用相同的 go build 参数
+（`CGO_ENABLED=0`、`-trimpath -buildvcs=false -ldflags "-s -w"`），产物写入 `dist/`。
 
 同一个二进制有三种模式：
 
@@ -234,16 +246,27 @@ go vet ./...
 go test ./...
 ```
 
+等价的 Makefile 入口（在仓库根目录执行）：
+
+```bash
+make -f scripts/Makefile test   # go test ./...
+make -f scripts/Makefile vet    # go vet ./...
+```
+
 测试不依赖真实平台账号或平台运行时：宿主测试使用假适配器与临时 SQLite 文件。
+CI（`.github/workflows/ci.yml`）在 Linux、Windows、macOS 上用 `GOWORK=off`
+依次运行构建、vet 与测试。
 
 交叉编译检查（CGO 关闭）：
 
 ```bash
 GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build ./...
-GOOS=darwin  GOARCH=amd64 CGO_ENABLED=0 go build ./...
+GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 go build ./...
 ```
 
-如果在包含多个仓库的 `go.work` 父目录下工作，可加 `GOWORK=off` 只验证本仓库。
+`make -f scripts/Makefile cross` 会按 windows-amd64、linux-amd64、darwin-arm64
+三个平台把宿主交叉编译到 `dist/cross/`。如果在包含多个仓库的 `go.work` 父目录下
+工作，可加 `GOWORK=off` 只验证本仓库。
 
 ## 目录结构
 
@@ -281,8 +304,12 @@ relaybot/
     store/                     SQLite 读写（消息、会话、联系人、审计、错误）
     web/                       管理面板（页面、API、模板、前端资源）
   docs/                        架构、统一模型、扩展协议、插件契约等文档
+  scripts/Makefile             开发构建规范入口（build/test/vet/cross/clean）
+  scripts/build.sh             macOS / Linux 构建便捷包装
+  scripts/build.ps1            Windows 构建便捷包装
   scripts/build-release.ps1    发行构建脚本（Windows zip + Linux tarball）
   scripts/linux/               Linux 安装脚本与 systemd unit
+  .github/workflows/ci.yml     构建、vet、测试 CI（Linux/Windows/macOS）
   dist-release/                发行产物（本地生成，不入库）
   data/  logs/                 运行时数据与日志（本地生成，不入库）
 ```
