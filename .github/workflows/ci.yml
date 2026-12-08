@@ -280,3 +280,28 @@ jobs:
             echo "::error::SDK 已发新 tag，宿主需 bump go.mod 与 go.release.mod（latest=${latest:-<none>} locked=$expected）"
             exit 1
           fi
+
+  examples-build:
+    name: examples build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # 示例是独立 module，按公开 SDK tag 解析依赖；关闭 workspace 才能
+      # 证明第三方拿到的构建路径和本地一致。
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: examples/sdk-hello/go.mod
+
+      # go build 证明能编译；go run 证明示例真的能跑通，而不只是“类型对”。
+      - name: Build and run sdk-hello
+        working-directory: examples/sdk-hello
+        run: |
+          set -euo pipefail
+          go build ./...
+          go run .
