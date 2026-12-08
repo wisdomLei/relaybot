@@ -194,3 +194,89 @@ jobs:
           esac
 
           go build ./...
+
+  release-lock:
+    name: release lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # 发布 modfile 不依赖仓库内 sdk/ 目录，必须按公开 tag 解析；关闭
+      # workspace 才能证明发布构建真的只靠 go.release.mod + go.release.sum。
+      GOWORK: "off"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 下面要用 git tag 找出最新 SDK tag，需要完整 tag 历史。
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # 主 go.mod 与发布 modfile 必须锁同一个 SDK 版本，否则日常构建和
+      # 发布产物会悄悄用上不同的公开 SDK。
+      - name: SDK version matches release lock
+        run: |
+          set -euo pipefail
+          main_version=$(go list -m -f '{{.Version}}' github.com/wisdomLei/relaybot/sdk)
+          release_version=$(go list -m -modfile=go.release.mod -f '{{.Version}}' github.com/wisdomLei/relaybot/sdk)
+          echo "go.mod: $main_version"
+          echo "go.release.mod: $release_version"
+          if [ "$main_version" != "$release_version" ]; then
+            echo "::error::sdk version mismatch: go.mod=$main_version go.release.mod=$release_version"
+            exit 1
+          fi
+          echo "RELEASE_SDK_VERSION=$release_version" >> "$GITHUB_ENV"
+
+      # 本地开发走 replace ./sdk；发布 modfile 必须靠公开 tag。方向反了，
+      # 发布构建要么读到工作区源码、要么根本解析不到 SDK。
+      - name: Replace direction
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          def modfile(*args):
+              out = subprocess.check_output(["go", "mod", "edit", "-json", *args], text=True)
+              return json.loads(out)
+
+          main = modfile()
+          release = modfile("-modfile=go.release.mod")
+
+          sdk = "github.com/wisdomLei/relaybot/sdk"
+          replaced = [r for r in main.get("Replace") or [] if r["Old"]["Path"] == sdk]
+          if not replaced or replaced[0].get("New", {}).get("Path") != "./sdk":
+              print("::error::go.mod must contain replace github.com/wisdomLei/relaybot/sdk => ./sdk")
+              print(json.dumps(main.get("Replace"), indent=2))
+              sys.exit(1)
+
+          if release.get("Replace"):
+              print("::error::go.release.mod must not contain replace")
+              print(json.dumps(release["Replace"], indent=2))
+              sys.exit(1)
+
+          print("replace direction ok: go.mod -> ./sdk, go.release.mod -> published tag")
+          PY
+
+      - name: Release build
+        run: |
+          set -euo pipefail
+          go build -modfile=go.release.mod ./...
+
+      # 发布 modfile 必须锁在最新公开 SDK tag 上；有新 tag 而没 bump，
+      # 发布产物就会落在旧 SDK 上。
+      - name: Locked SDK is the latest tag
+        run: |
+          set -euo pipefail
+          latest=$(git tag --list 'sdk/v*' --sort=-v:refname | head -n1)
+          expected="sdk/${RELEASE_SDK_VERSION}"
+          echo "latest tag: ${latest:-<none>}"
+          echo "locked tag: $expected"
+          if [ "$latest" != "$expected" ]; then
+            echo "::error::SDK 已发新 tag，宿主需 bump go.mod 与 go.release.mod（latest=${latest:-<none>} locked=$expected）"
+            exit 1
+          fi
