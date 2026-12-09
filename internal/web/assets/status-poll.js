@@ -134,20 +134,34 @@
     }
   }
 
-  function patchChannelCells(row, channel) {
-    var cells = row.children;
-    // Overview table: 适配器 / 渠道 / 机器人账号 / 状态 / 自.
-    if (cells.length >= 5) {
-      text(cells[2], channel.account || "—");
-      patchStateBadge(cells[3], channel);
-      text(cells[4], localTime(channel.since));
+  // patchDashboardRow updates one row of the overview channel table:
+  // 适配器 / 渠道 / 机器人账号 / 状态 / 自. The row must be a real table row;
+  // the adapter page's channel blocks carry the same data-channel-id attribute
+  // but are cards, and guessing the layout from the child count used to rewrite
+  // their owner form.
+  function patchDashboardRow(row, process, channel) {
+    if (!row || row.tagName !== "TR") {
       return;
     }
-    // Adapter card channel block: head badge plus a key/value list.
-    var badge = row.querySelector(".channel-head .badge");
-    if (badge) {
-      paintBadge(badge, channel);
+    var cells = row.children;
+    if (!cells[0] || !cells[2] || !cells[3] || !cells[4]) {
+      return;
     }
+    text(cells[0].querySelector(".muted.mono"), (process && process.id) || "");
+    text(cells[2], channel.account || "—");
+    patchStateBadge(cells[3], channel);
+    text(cells[4], localTime(channel.since));
+  }
+
+  // patchChannelBlock updates only the state badge in an adapter card's channel
+  // header. Everything else in the block (owner and mode forms, panel foot,
+  // login panel) belongs to the user and is never patched.
+  function patchChannelBlock(block, channel) {
+    var badge = block.querySelector(".channel-head .badge");
+    if (!badge) {
+      return;
+    }
+    paintBadge(badge, channel);
   }
 
   function patchChannelTable(payload) {
@@ -168,8 +182,7 @@
       if (!entry) {
         continue;
       }
-      text(row.children[0].querySelector(".muted.mono"), entry.process.id || "");
-      patchChannelCells(row, entry.channel);
+      patchDashboardRow(row, entry.process, entry.channel);
     }
     // A channel that appeared or disappeared cannot be patched row by row.
     var known = Object.keys(byID).length;
@@ -197,7 +210,7 @@
       var block = channelBlocks[index];
       var channel = byID[block.getAttribute("data-channel-id")];
       if (channel) {
-        patchChannelCells(block, channel);
+        patchChannelBlock(block, channel);
       }
     }
   }
