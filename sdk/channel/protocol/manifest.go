@@ -8,12 +8,14 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -107,6 +109,10 @@ type Manifest struct {
 	// Services are external pages the extension process serves itself. The host
 	// only links to them; it never embeds or proxies them.
 	Services []ServiceDescriptor `json:"services,omitempty"`
+	// Pages are loopback pages a plugin serves itself (pages v1). The host only
+	// links to them and redirects; it never embeds or proxies them. Adapters
+	// must leave this empty.
+	Pages []PageDescriptor `json:"pages,omitempty"`
 
 	// Trigger is a plugin's single dispatch trigger. Empty means the plugin is
 	// observer-only. Global uniqueness is enforced by the host dispatch table.
@@ -165,6 +171,222 @@ type ServiceDescriptor struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
 	URL   string `json:"url"`
+}
+
+// PageDescriptor is one loopback page a plugin serves itself. URL may be empty,
+// meaning the page is declared but not currently offered. Title and URL are
+// display-only: the host never embeds or proxies the page.
+type PageDescriptor struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	Icon  string `json:"icon,omitempty"`
+	URL   string `json:"url,omitempty"`
+}
+
+// Pages v1 limits. They are part of the wire contract: the host rejects a
+// manifest or a pages.update that exceeds them.
+const (
+	MaxPages          = 8
+	MaxPageTitleRunes = 40
+	MaxPageIconRunes  = 32
+	MaxPageURLLength  = 2048
+	// PageIDPattern is every page id: 1..32 characters, initial lowercase
+	// letter or digit, then lowercase letters, digits, underscore or hyphen.
+	PageIDPattern = `^[a-z0-9][a-z0-9_-]{0,31}$`
+	// FeaturePagesV1 is advertised in RegisterResponse.Features when the host
+	// accepts manifest pages and POST /v1/pages. Older hosts omit it, and
+	// plugins must not use either without seeing the marker.
+	FeaturePagesV1 = "pages.v1"
+)
+
+var pageID = regexp.MustCompile(PageIDPattern)
+
+// PageRejection names one page that failed validation. The HTTP endpoint
+// returns these so a plugin can fix the offending entries without guessing.
+type PageRejection struct {
+	Index  int    `json:"index"`
+	ID     string `json:"id,omitempty"`
+	Reason string `json:"reason"`
+}
+
+// ValidatePagesDetailed checks the pages v1 shape and returns every rejected
+// entry: count, ids, titles, icons and the loopback URL rule. An empty result
+// means the whole batch is acceptable.
+func ValidatePagesDetailed(pages []PageDescriptor) []PageRejection {
+	var rejected []PageRejection
+	seen := make(map[string]bool, len(pages))
+	for index, page := range pages {
+		id := strings.TrimSpace(page.ID)
+		if index >= MaxPages {
+			rejected = append(rejected, PageRejection{Index: index, ID: id,
+				Reason: fmt.Sprintf("at most %d pages are allowed", MaxPages)})
+			continue
+		}
+		if !pageID.MatchString(id) {
+			rejected = append(rejected, PageRejection{Index: index, ID: id,
+				Reason: fmt.Sprintf("id must match %s", PageIDPattern)})
+			continue
+		}
+		if seen[id] {
+			rejected = append(rejected, PageRejection{Index: index, ID: id,
+				Reason: "duplicate page id"})
+			continue
+		}
+		seen[id] = true
+		title := []rune(page.Title)
+		if len(title) == 0 || len(title) > MaxPageTitleRunes {
+			rejected = append(rejected, PageRejection{Index: index, ID: id,
+				Reason: fmt.Sprintf("title must be 1-%d characters", MaxPageTitleRunes)})
+			continue
+		}
+		if len([]rune(page.Icon)) > MaxPageIconRunes {
+			rejected = append(rejected, PageRejection{Index: index, ID: id,
+				Reason: fmt.Sprintf("icon must be at most %d characters", MaxPageIconRunes)})
+			continue
+		}
+		if page.URL == "" {
+			continue
+		}
+		if err := ValidatePageURL(page.URL); err != nil {
+			rejected = append(rejected, PageRejection{Index: index, ID: id, Reason: err.Error()})
+		}
+	}
+	return rejected
+}
+
+// ValidatePages is the error-returning form of ValidatePagesDetailed. It
+// reports the first rejection, which is enough for manifest validation.
+func ValidatePages(pages []PageDescriptor) error {
+	rejected := ValidatePagesDetailed(pages)
+	if len(rejected) == 0 {
+		return nil
+	}
+	first := rejected[0]
+	return fmt.Errorf("protocol: page %d %q: %s", first.Index, first.ID, first.Reason)
+}
+
+// ValidatePageURL enforces the loopback rule for plugin pages. Only http and
+// https are accepted, the host must be exactly 127.0.0.1, localhost or ::1,
+// and the URL may not carry credentials or control characters. The path,
+// query and fragment are kept verbatim by the host.
+func ValidatePageURL(raw string) error {
+	if raw == "" {
+		return errors.New("page url is empty")
+	}
+	if len(raw) > MaxPageURLLength {
+		return fmt.Errorf("page url is longer than %d bytes", MaxPageURLLength)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("page url contains a control character")
+		}
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("page url is invalid: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return errors.New("page url must use http or https")
+	}
+	if parsed.User != nil {
+		return errors.New("page url must not carry credentials")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+	default:
+		return fmt.Errorf("page url host %q is not loopback", parsed.Hostname())
+	}
+	if port := parsed.Port(); port != "" {
+		number, convErr := strconv.Atoi(port)
+		if convErr != nil || number < 1 || number > 65535 {
+			return fmt.Errorf("page url port %q is invalid", port)
+		}
+	}
+	return nil
+}
+
+// PageURLTargetsHost reports whether the page URL addresses one of the given
+// host listeners (for example the panel itself). Addresses may be host:port or
+// full URLs. Loopback aliases are treated as one host so 127.0.0.1:8090,
+// localhost:8090 and [::1]:8090 all match the same listener.
+func PageURLTargetsHost(raw string, addresses []string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	targetHost, targetPort := pageEndpoint(parsed.Scheme, parsed.Host, "")
+	if targetPort == "" {
+		return false
+	}
+	for _, address := range addresses {
+		address = strings.TrimSpace(address)
+		if address == "" || strings.EqualFold(address, "auto") {
+			continue
+		}
+		scheme := "http"
+		hostPort := address
+		if strings.Contains(address, "://") {
+			self, parseErr := url.Parse(address)
+			if parseErr != nil {
+				continue
+			}
+			scheme = self.Scheme
+			hostPort = self.Host
+		}
+		selfHost, selfPort := pageEndpoint(scheme, hostPort, "")
+		if selfHost == targetHost && selfPort == targetPort {
+			return true
+		}
+	}
+	return false
+}
+
+// pageEndpoint normalizes a host and port into a comparable pair. Loopback
+// aliases collapse to "loopback". An empty or default port is filled from the
+// scheme.
+func pageEndpoint(scheme, hostPort, fallbackPort string) (host, port string) {
+	parsed := &url.URL{Host: hostPort}
+	host = strings.ToLower(parsed.Hostname())
+	port = parsed.Port()
+	switch host {
+	case "127.0.0.1", "localhost", "::1":
+		host = "loopback"
+	}
+	if port == "" {
+		port = fallbackPort
+	}
+	if port == "" {
+		switch strings.ToLower(scheme) {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return host, port
+}
+
+// ValidatePageFields rejects a pages array whose objects carry unknown fields.
+// encoding/json ignores unknown members; a manifest must not silently drop a
+// typo such as "colour". The host calls this on the raw registration body.
+func ValidatePageFields(raw json.RawMessage) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return fmt.Errorf("protocol: pages is not a JSON array: %w", err)
+	}
+	for index, item := range items {
+		decoder := json.NewDecoder(bytes.NewReader(item))
+		decoder.DisallowUnknownFields()
+		var page PageDescriptor
+		if err := decoder.Decode(&page); err != nil {
+			return fmt.Errorf("protocol: page %d: %w", index, err)
+		}
+	}
+	return nil
 }
 
 // CommandDescriptor describes a slash command contributed by a plugin.
@@ -268,6 +490,9 @@ type RegisterResponse struct {
 	Token            string `json:"token"`
 	HeartbeatSeconds int    `json:"heartbeatSeconds"`
 	Limits           Limits `json:"limits"`
+	// Features lists optional capabilities the host accepts. A plugin must not
+	// use manifest pages or pages.update unless FeaturePagesV1 is present.
+	Features []string `json:"features,omitempty"`
 }
 
 // Manifest identifier rules. They are exported as strings because the plugin
@@ -386,6 +611,13 @@ func (m Manifest) Validate() error {
 		return errors.New("protocol: settings schema is not valid JSON")
 	}
 	if err := validateServices(m.Services); err != nil {
+		return err
+	}
+	if m.Kind == KindAdapter {
+		if len(m.Pages) > 0 {
+			return errors.New("protocol: adapters must not declare pages")
+		}
+	} else if err := ValidatePages(m.Pages); err != nil {
 		return err
 	}
 	for _, event := range m.Events {

@@ -1318,3 +1318,29 @@ footer {
     transition-duration: .01ms !important; animation-duration: .01ms !important;
   }
 }
+
+/* ---- plugin pages ----------------------------------------------------------
+ * Pages v1: a plugin's own loopback pages. The card lists title and the full
+ * URL; an unavailable page stays in place, greyed, without a link.
+ */
+.plugin-pages { display: flex; flex-direction: column; gap: var(--space-2); }
+.plugin-page {
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.plugin-page-icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.plugin-page-title { font-weight: 600; flex: none; }
+.plugin-page-url { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: .9em; }
+.plugin-page.unavailable { opacity: .55; }
+.plugin-page.unavailable .plugin-page-title { color: var(--muted); }
+
+/* ---- cross-plugin tool grants ----------------------------------------------
+ * A callee card lists each calling plugin and its tools. A checked switch means
+ * that caller may call that one tool right now.
+ */
+.tool-grant { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); margin-top: var(--space-2); }
+.tool-grant-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.tool-grant-tools { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); margin-top: var(--space-2); }
+.tool-grant-item { display: flex; align-items: center; gap: var(--space-1); margin: 0; }

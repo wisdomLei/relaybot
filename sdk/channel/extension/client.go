@@ -67,7 +67,26 @@ type Session struct {
 	Token     string
 	Heartbeat time.Duration
 	Limits    protocol.Limits
+	features  []string
 	manifest  protocol.Manifest
+}
+
+// Features returns the optional capabilities the host advertised at
+// registration. Older hosts return nil.
+func (s *Session) Features() []string {
+	return append([]string(nil), s.features...)
+}
+
+// HasFeature reports whether the host advertised one optional capability. A
+// plugin must not use manifest pages or UpdatePages without
+// protocol.FeaturePagesV1.
+func (s *Session) HasFeature(name string) bool {
+	for _, feature := range s.features {
+		if feature == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Client) Register(ctx context.Context, manifest protocol.Manifest) (*Session, error) {
@@ -119,6 +138,7 @@ func (c *Client) Register(ctx context.Context, manifest protocol.Manifest) (*Ses
 		Token:     registered.Token,
 		Heartbeat: heartbeat,
 		Limits:    registered.Limits,
+		features:  append([]string(nil), registered.Features...),
 		manifest:  manifest,
 	}, nil
 }
@@ -462,6 +482,95 @@ func (s *Session) SubmitEvents(ctx context.Context, events []channel.Event) erro
 	}
 	defer response.Body.Close()
 	return checkEventResponse(response, "submit events", time.Now())
+}
+
+// Pages API errors. A plugin can tell them apart with errors.Is; an invalid
+// batch also carries the per-entry reasons through *PagesRejectedError.
+var (
+	// ErrPagesUnsupported means this host does not accept pages (no pages.v1
+	// feature, or the endpoint is not mounted). Keep the pages to yourself.
+	ErrPagesUnsupported = errors.New("extension: host does not support plugin pages")
+	// ErrPagesRateLimited means the host's 30-per-hour budget is exhausted.
+	ErrPagesRateLimited = errors.New("extension: plugin pages update rate limited")
+	// ErrPagesUnauthorized means the session token is no longer valid.
+	ErrPagesUnauthorized = errors.New("extension: plugin pages session is invalid")
+	// ErrPagesInvalid means the batch was rejected as a whole.
+	ErrPagesInvalid = errors.New("extension: plugin pages rejected")
+)
+
+// PagesRejectedError is the 400 answer of POST /v1/pages.
+type PagesRejectedError struct {
+	Rejected []protocol.PageRejection
+}
+
+func (e *PagesRejectedError) Error() string {
+	const limit = 4
+	parts := make([]string, 0, limit)
+	for index, rejection := range e.Rejected {
+		if index == limit {
+			parts = append(parts, "…")
+			break
+		}
+		parts = append(parts, fmt.Sprintf("#%d %s: %s", rejection.Index, rejection.ID, rejection.Reason))
+	}
+	if len(parts) == 0 {
+		return ErrPagesInvalid.Error()
+	}
+	return ErrPagesInvalid.Error() + ": " + strings.Join(parts, "; ")
+}
+
+// Unwrap makes errors.Is(err, ErrPagesInvalid) true.
+func (e *PagesRejectedError) Unwrap() error { return ErrPagesInvalid }
+
+// UpdatePages replaces this plugin's whole page table through POST /v1/pages.
+// The returned list is what the host accepted. A host without pages.v1 yields
+// ErrPagesUnsupported without a request.
+func (s *Session) UpdatePages(ctx context.Context, pages []protocol.PageDescriptor) ([]protocol.PageDescriptor, error) {
+	if !s.HasFeature(protocol.FeaturePagesV1) {
+		return nil, ErrPagesUnsupported
+	}
+	if pages == nil {
+		pages = []protocol.PageDescriptor{}
+	}
+	body, err := json.Marshal(protocol.PagesUpdate{Pages: pages})
+	if err != nil {
+		return nil, err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		s.client.baseURL+"/v1/pages", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+s.Token)
+	response, err := s.client.http.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	switch response.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return nil, ErrPagesUnauthorized
+	case http.StatusTooManyRequests:
+		return nil, ErrPagesRateLimited
+	case http.StatusBadRequest:
+		var rejected protocol.PagesUpdateError
+		if decodeErr := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&rejected); decodeErr == nil &&
+			len(rejected.Rejected) > 0 {
+			return nil, &PagesRejectedError{Rejected: rejected.Rejected}
+		}
+		return nil, ErrPagesInvalid
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
+		return nil, ErrPagesUnsupported
+	default:
+		return nil, checkResponse(response, "update pages")
+	}
+	var ack protocol.PagesUpdateResponse
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&ack); err != nil {
+		return nil, fmt.Errorf("extension: decode pages acknowledgement: %w", err)
+	}
+	return ack.Pages, nil
 }
 
 // CallHost invokes one v1 host service. The host enforces plugin permissions;

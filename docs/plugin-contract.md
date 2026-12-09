@@ -34,7 +34,10 @@ v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1�
       "inputSchema": { "type": "object", "properties": {} }
     }
   ],
-  "settings": { "schema": { "type": "object", "properties": {} } }
+  "settings": { "schema": { "type": "object", "properties": {} } },
+  "pages": [
+    { "id": "board", "title": "看板", "icon": "board", "url": "http://127.0.0.1:7902/board" }
+  ]
 }
 ```
 
@@ -51,6 +54,8 @@ v1 只定义会话插件；未列出的插件形态和宿主服务不属于 v1�
 - `tools` 是插件暴露的工具，由清单声明。工具名在插件内唯一，对外名称是
   `<pluginId>.<toolName>`。
 - `settings` 是声明式 JSON Schema 表单，宿主渲染和保存；插件不能注入 HTML/JS。
+- `pages` 是插件自己的回环页面列表，由宿主在插件卡片上展示；只有插件可以声明，
+  适配器声明会在注册时被拒。字段和更新方式见第 12 节。
 - 唤醒和触发由宿主统一处理，插件只声明 `trigger` 和 `events`。
 
 ## 2. 触发器插件
@@ -479,6 +484,33 @@ ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消�
 `config` 下发给插件（插件需要用它），但不会出现在面板、审计详情（只记字段名）
 或日志里。
 
+### 6.2 跨插件工具调用
+
+插件通过宿主服务 `tools.call` 调用其他插件的工具。名称必须是
+`<calleePlugin>.<tool>`；调用自己没有意义，会被直接拒绝。
+
+```json
+{ "name": "other-plugin.lookup", "arguments": { }, "via": "page:board" }
+```
+
+- **默认拒绝。** 除了调用方要有 `tools.call` 服务授权，目标插件所在卡片还必须由
+  管理员显式授权「允许其他插件调用」。授权粒度是 `(调用方插件, 目标插件, 工具名)`；
+  缺少这一行就拒绝，并写 `tool.call` 审计（`status=denied reason=no-grant`）。
+- 面板上的「整个插件」授权只展开为**当前**已声明的工具。目标插件以后新增的工具
+  默认仍未授权，需要管理员再授权一次；撤销「整个插件」会删除该调用方到目标插件
+  的全部工具授权，立即生效。
+- 授权只决定“能不能调”；目标插件自己的会话白名单/黑名单、工具参数 schema、
+  宿主服务权限照常生效。授权与撤销写 `plugin.tool.*` 审计。
+- 每个 `(调用方, 目标插件)` 每分钟最多 120 次调用，超出返回 `rate_limited`，
+  写 `status=denied reason=rate-limited` 审计。
+- 结果体上限 1 MiB。超限时保留能放下的文本内容、丢弃 `structured`，在响应里标
+  `truncated: true`，并写 `tool.result.truncated` 审计；不会把超大结果塞回宿主。
+- 成功路径写 `status=granted result=ok|error via=<调用方自述>` 审计。`via` 是调用方
+  自己填写的来源说明（例如 `page:board`），只作为线索记录，不能当作鉴权依据。
+- 宿主配置 `RELAYBOT_CROSS_PLUGIN_DENY=0` 可以临时关闭默认拒绝，回到旧的“有
+  `tools.call` 授权即可调用任意插件工具”行为；授权数据保留，重新开启后立即恢复
+  生效。这是灰度回滚开关，不是默认状态。
+
 ## 7. 权限
 
 默认拒绝。插件在调用宿主服务或其他插件工具前，必须获得对应授权。
@@ -501,6 +533,8 @@ ID。宿主只允许撤回 outbound 消息，并从发送回执中取平台消�
 - 所有授权、撤销写审计（`plugin.permissions.*`）。
 - 触发器被命中不等于获得宿主服务权限；插件仍然需要显式授权。
 - 授权只能在面板里决定。聊天里的 `/bot pm` 已删除，渠道主人不能用聊天命令授权。
+- 「允许其他插件调用」不写在清单里，只能由目标插件的管理员在卡片上按调用方授权；
+  它和清单里的 `tools.call` 服务授权是两个独立开关，见 6.2。
 
 ## 8. 数据
 
@@ -680,6 +714,10 @@ try {
 - `GET /plugins/{id}/logs?tail=200`：返回 runner 落盘的纯文本日志。
 - `POST /api/plugins/{id}/tools/{name}/invoke`：管理员 JSON 入口，在没有聊天
   消息的情况下调用插件工具（排障与 E2E）。见 §11.2.1。
+- `GET /plugins/{id}/p/{pageId}`：插件卡片上的「打开」链接。页面可用时 302 跳到
+  插件声明的回环 URL 并写 `plugin.page.open` 审计；不可用时 303 回
+  `/plugins?err=插件页面不可用`。宿主只做重定向，不嵌入、不代理、不注入令牌，
+  见第 12 节。
 
 启动按钮在 runner 未配置时置灰；包和离线安装记录仍然保留。
 
@@ -779,8 +817,10 @@ runner 本身放进自己的 Job，所以 shell 退出同样会收掉整棵树�
 用 runner 启动令牌注册的插件，宿主会把运行时清单与安装记录里的 `manifest`
 逐项比对：`protocol`、`kind`、`id`、`version`、`displayName`、`trigger`、
 `permissions`、`events`、`keywords`、`wakeWords`、`tools`、`settings`、
-`access`、`channels`、`commands`、`services`。权限、事件等列表按集合比较，
-声明顺序不影响结果；对象键顺序和 raw JSON 的空白也不影响结果。
+`access`、`channels`、`commands`、`services`、`pages`。权限、事件等列表按集合比较，
+声明顺序不影响结果；对象键顺序和 raw JSON 的空白也不影响结果。`pages` 在两侧
+都把缺失规范化为空列表，所以“安装包含 pages、运行时清单暂未声明”同样会被判为
+差异；插件升级后要两边一致。
 
 任何差异都会让注册返回 409，并写 `plugin.manifest.reject` 审计（actor 为
 `plugin-runner`），插件进程随后自行退出。这样替换二进制后无法悄悄扩大权限、
@@ -860,7 +900,140 @@ relaybot spec --json
   因此导出为 `rule` + `reserved` + `match`；schema 若用 `^\S+$` 近似，需知道
   这个边界差异。
 
-## 12. 实现状态
+## 12. 插件页面（pages v1）
+
+插件可以声明最多 8 个页面，由插件进程自己在本机回环地址上提供。宿主只在插件
+卡片上展示页面标题、图标和地址，并在管理员点击时跳转；宿主不嵌入、不代理、
+不抓取页面内容。
+
+`services[]` 这一版保持不变：字段、语义和展示位置都不改。`pages` 是唯一的
+新增页面机制，两者各自显示，互不覆盖。
+
+### 12.1 清单字段
+
+```json
+"pages": [
+  { "id": "board", "title": "看板", "icon": "board", "url": "http://127.0.0.1:7902/board" }
+]
+```
+
+| 字段 | 规则 |
+|---|---|
+| `id` | 必填，插件内唯一，匹配 `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `title` | 必填，1–40 个字符（按 Unicode 码点计） |
+| `icon` | 可选，≤32 个字符；宿主只当作文本展示，不下载图标资源 |
+| `url` | 可选，≤2048 字节；为空表示页面已声明但当前不提供 |
+
+- 每个插件最多 8 个页面；超过、重复 `id`、`id`/`title` 为空或超出长度都让整次
+  注册或整次更新失败。
+- `url` 为空是合法的：页面仍然出现在卡片上，但宿主把它当作不可用，不提供打开
+  链接。非空时只接受 `http` / `https`，主机必须是回环地址：`127.0.0.1`、
+  `localhost` 或 `::1`；端口必须是 1–65535。不接受用户信息（`user:pass@`）、
+  控制字符和超过 2048 字节的地址。
+- 回环别名按同一目标处理（例如 `localhost` 与 `127.0.0.1`、默认端口省略）。
+- 页面地址不能指向宿主自己的面板监听地址（监听地址、配置里的监听地址或
+  `PublicBaseURL`）。命中的页面在注册和更新时都会被拒，避免把宿主面板伪装成
+  插件页面。
+- 路径、查询串和片段原样保留；宿主不重写 URL。
+- 页面对象只接受这四个字段，出现未知字段会让整次请求失败。清单其它部分仍按
+  原有宽松规则解析，避免旧清单因为宿主新增字段而无法注册。
+- 只有插件可以声明 `pages`；适配器声明会在注册时返回 400。
+
+### 12.2 注册与能力协商
+
+注册成功响应新增可选的 `features` 数组。宿主启用 pages 时，插件会收到：
+
+```json
+{ "features": ["pages.v1"] }
+```
+
+- 没有 `pages.v1` 表示宿主不支持或已关闭页面功能；插件不应调用更新接口。
+- 宿主关闭 pages 时：带 `pages` 的注册返回 400，注册响应不带 feature，
+  `POST /v1/pages` 返回 404。
+- 旧插件不读 `features` 也能正常注册；不声明 `pages` 的插件行为完全不变。
+
+### 12.3 运行时更新：`POST /v1/pages`
+
+页面列表可以在会话内随时整表替换。请求没有 session id 路径参数，身份只由
+Bearer 会话令牌反查：
+
+```http
+POST /v1/pages
+Authorization: Bearer <session-token>
+Content-Type: application/json
+
+{ "pages": [ { "id": "board", "title": "看板", "url": "http://127.0.0.1:7902/board" } ] }
+```
+
+成功返回 200 和宿主实际接受的列表：
+
+```json
+{ "pages": [ { "id": "board", "title": "看板", "url": "http://127.0.0.1:7902/board" } ] }
+```
+
+规则：
+
+- **整表替换。** 每次调用都用请求里的列表替换该插件的全部页面；`{"pages":[]}`
+  清空。多次调用不合并，以最后一次成功调用为准。
+- 请求体是单个 JSON 文档，顶层只接受 `pages`，页面对象规则同 12.1；未知字段
+  直接 400。
+- 校验是全有或全无：任一条不合法，整批都不写入，返回 400：
+
+  ```json
+  { "error": "invalid_pages",
+    "rejected": [ { "index": 0, "id": "Bad ID", "reason": "..." } ] }
+  ```
+
+  `index` 是请求数组下标，`id` 是原样回显（可能为空），`reason` 是可读原因。
+- 会话令牌无效或已过期返回 401，**不写库**，也不改动已有页面。
+- 适配器会话调用返回 403；只有插件能更新页面。
+- 限频按反查出来的插件计，与连接数无关：每个插件每小时最多 30 次更新。超限
+  返回 429，带 `Retry-After: 60`，本次不写入。
+- 宿主页面功能未就绪或已关闭时返回 404 / 503；插件应按“不支持”处理，不要重试
+  到成功为止。
+- 页面更新本身不写审计；管理员打开页面时写 `plugin.page.open`（subject 为插件
+  id，detail 只记 `page=<pageId>`），不记录 URL。
+
+可用性生命周期：
+
+- 注册成功时用清单里的 `pages` 替换该插件的页面表，并标记为可用。
+- 插件停止、断线或 session 被回收后，页面标记为不可用；重新注册或再次成功
+  调用 `POST /v1/pages` 后恢复。
+- 卸载插件时删除页面记录。
+- 宿主重启时所有页面先标记为不可用，等插件重新注册或重新推送后恢复。
+
+### 12.4 SDK
+
+`sdk/channel/extension` 的会话对象提供：
+
+- `Session.Features()`：注册响应里的能力列表副本；
+- `Session.HasFeature(protocol.FeaturePagesV1)`：是否支持页面；
+- `Session.UpdatePages(ctx, pages)`：调用 `POST /v1/pages` 并返回宿主接受的列表。
+
+`UpdatePages` 在未协商到 `pages.v1` 时直接返回 `ErrPagesUnsupported`，不发请求。
+HTTP 结果映射为可区分的哨兵错误：
+
+| 情况 | 错误 |
+|---|---|
+| 宿主不支持 / 已关闭（无 feature、404/405/501） | `ErrPagesUnsupported` |
+| 会话无效（401） | `ErrPagesUnauthorized` |
+| 限频（429） | `ErrPagesRateLimited` |
+| 校验失败（400） | `ErrPagesInvalid`，并可用 `errors.As` 取出 `PagesRejectedError.Rejected` |
+
+### 12.5 面板与安全
+
+- 插件卡片新增「页面」区域，逐条显示标题、图标和完整 URL；可用时「打开」链接
+  带 `target="_blank"` 和 `rel="noopener noreferrer"`，不可用时置灰。
+- 打开链接走 `GET /plugins/{pluginId}/p/{pageId}`：可用时 302 跳到存储的 URL，
+  并写 `plugin.page.open` 审计；插件离线、页面未注册、URL 为空或指向宿主面板
+  时 303 回 `/plugins` 并提示「插件页面不可用」。
+- **回环地址不是授权。** 宿主只把管理员浏览器导向插件自己声明的地址；页面由
+  插件进程提供，宿主不校验其内容，也不向页面注入管理员身份或令牌。页面如果
+  需要鉴权，由插件自己决定，并且不能假设访问者一定来自面板。
+- 页面不能借此读取宿主数据库、其他插件目录或适配器令牌；它仍然只是插件进程
+  暴露的一个普通 HTTP 页面，受插件自身权限边界约束。
+
+## 13. 实现状态
 
 | 能力 | 状态 |
 |---|---|
@@ -880,6 +1053,8 @@ relaybot spec --json
 | runner（`--mode=runner`）进程托管与日志 | 已实现 |
 | 插件卸载（保留/归档/清除数据目录） | 已实现 |
 | `history.query/get` 的 @ 关系与完整引用 | 已实现 |
+| 插件页面（清单 `pages`、`POST /v1/pages`、卡片跳转） | 已实现 |
+| 跨插件 `tools.call` 默认拒绝、面板授权、限频与结果截断 | 已实现 |
 | limits / 标识符规范导出（`relaybot limits --json`、`relaybot spec --json`） | 已实现 |
 
 实现顺序见 `docs/host-architecture.md` 第 12 节。

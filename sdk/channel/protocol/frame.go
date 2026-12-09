@@ -191,6 +191,29 @@ type ToolResult struct {
 	Structured json.RawMessage `json:"structured,omitempty"`
 }
 
+// PagesUpdate is the body of POST /v1/pages. Pages is the complete set the
+// plugin now offers; an empty list removes every page. The host validates the
+// whole batch and either replaces the table or rejects it unchanged.
+type PagesUpdate struct {
+	Pages []PageDescriptor `json:"pages"`
+}
+
+// PagesUpdateResponse is the 200 answer to POST /v1/pages. Pages is the list
+// the host actually accepted.
+type PagesUpdateResponse struct {
+	Pages []PageDescriptor `json:"pages"`
+}
+
+// PagesUpdateError is the 400 answer to POST /v1/pages. The whole batch is
+// rejected when any entry appears in Rejected.
+type PagesUpdateError struct {
+	Error    string          `json:"error"`
+	Rejected []PageRejection `json:"rejected"`
+}
+
+// PagesUpdateErrorCode is the stable Error value of PagesUpdateError.
+const PagesUpdateErrorCode = "invalid_pages"
+
 // Call is a plugin request for one host service.
 type Call struct {
 	Capability string          `json:"capability"`

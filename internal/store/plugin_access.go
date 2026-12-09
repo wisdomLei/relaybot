@@ -173,11 +173,18 @@ func (s *Store) DeletePluginState(ctx context.Context, pluginID string) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, table := range []string{
 		"plugin_access_scopes", "plugin_access", "plugin_capabilities", "plugin_config",
-		"plugin_installations",
+		"plugin_pages", "plugin_installations",
 	} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdentifier(table)+` WHERE plugin_id=?`, pluginID); err != nil {
 			return err
 		}
+	}
+	// A revoked plugin must not keep authorizations in either direction: as a
+	// callee its tools disappear with it, and as a caller its grants would
+	// silently come back if the id were reused.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM plugin_tool_grants WHERE caller_plugin=? OR callee_plugin=?`, pluginID, pluginID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
 	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // ServiceView is one external page an adapter or plugin registered. The panel
@@ -22,12 +22,12 @@ type ServiceView struct {
 // AdapterChannelView is one channel an adapter process registered, merged with
 // the last account state the adapter reported.
 type AdapterChannelView struct {
-	ID          string        `json:"id"`
-	Name        string        `json:"name,omitempty"`
-	AccountID   string        `json:"accountId,omitempty"`
-	AccountName string        `json:"accountName,omitempty"`
-	Account     string        `json:"account,omitempty"`
-	Owner       string        `json:"owner,omitempty"`
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	AccountID   string `json:"accountId,omitempty"`
+	AccountName string `json:"accountName,omitempty"`
+	Account     string `json:"account,omitempty"`
+	Owner       string `json:"owner,omitempty"`
 	// OwnerOptions are the selectable candidates for the owner picker. They are
 	// convenience, not a constraint: the picker keeps a free-text fallback, so
 	// an unknown or legacy id is still postable. Never exported to the status
@@ -143,6 +143,34 @@ type ToolView struct {
 	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
 }
 
+// PluginPageView is one page a plugin registered. Available is false while the
+// plugin is offline, its URL is empty, or the host marked the row unavailable;
+// the card greys it out instead of removing it.
+type PluginPageView struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Icon      string `json:"icon,omitempty"`
+	URL       string `json:"url,omitempty"`
+	Available bool   `json:"available"`
+}
+
+// ToolGrantToolView is one caller tool and whether this callee granted it.
+type ToolGrantToolView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Granted     bool   `json:"granted"`
+}
+
+// ToolGrantCallerView groups the tools of one calling plugin. Whole is true
+// when every tool that exists right now is granted; a tool added later starts
+// ungranted even if Whole was true.
+type ToolGrantCallerView struct {
+	CallerID   string               `json:"callerId"`
+	CallerName string               `json:"callerName"`
+	Tools      []ToolGrantToolView  `json:"tools"`
+	Whole      bool                 `json:"whole"`
+}
+
 // PluginScopeView is one conversation in a plugin's access list.
 type PluginScopeView struct {
 	ID   string `json:"id"`
@@ -208,6 +236,12 @@ type PluginView struct {
 	SettingsUnsupported []string              `json:"settingsUnsupported,omitempty"`
 	Since               time.Time             `json:"since,omitempty"`
 	Services            []ServiceView         `json:"services,omitempty"`
+	// Pages are loopback pages the plugin registered (pages v1). They are shown
+	// in their own card section; an unavailable page stays visible but greyed.
+	Pages []PluginPageView `json:"pages,omitempty"`
+	// ToolGrants is the callee view of cross-plugin tool permissions: which
+	// online plugin may call which of this plugin's tools.
+	ToolGrants []ToolGrantCallerView `json:"toolGrants,omitempty"`
 }
 
 // HostView is the host's own runtime state. It carries no message traffic:

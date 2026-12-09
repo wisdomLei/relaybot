@@ -19,8 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
-	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/blobsign"
 	"github.com/wisdomLei/relaybot/internal/channelhub"
 	"github.com/wisdomLei/relaybot/internal/channelstatus"
@@ -31,6 +29,8 @@ import (
 	"github.com/wisdomLei/relaybot/internal/jsonschema"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // MediaStore is the subset of the host blob store the runtime needs. The
@@ -61,6 +61,18 @@ type Runtime struct {
 	tools    map[string]map[string]protocol.ToolDescriptor
 	since    map[string]time.Time
 
+	// pageUpdates rate-limits pages.update per plugin (30/hour). crossCalls
+	// rate-limits cross-plugin tool calls per (caller, callee) (120/minute).
+	// Both are process memory: a restart starts with empty windows.
+	limitMu     sync.Mutex
+	pageUpdates map[string][]time.Time
+	crossCalls  map[string][]time.Time
+
+	// crossPluginDeny makes a plugin's tools.call to another plugin require an
+	// explicit grant. It is the stage-2 default; SetCrossPluginDeny(false) is
+	// the one-switch rollback to the old "any approved tools.call works" rule.
+	crossPluginDeny bool
+
 	now        func() time.Time
 	deliverTTL time.Duration
 
@@ -90,20 +102,23 @@ func New(st *store.Store, table *dispatch.Table, hub *channelhub.Hub,
 		logger = slog.Default()
 	}
 	return &Runtime{
-		logger:       logger.With("component", "plugins"),
-		store:        st,
-		table:        table,
-		hub:          hub,
-		status:       status,
-		blobs:        blobs,
-		blobSigner:   blobSigner,
-		data:         filepath.Join(dataDir, "plugins"),
-		sessions:     make(map[string]extserver.PluginSession),
-		tools:        make(map[string]map[string]protocol.ToolDescriptor),
-		since:        make(map[string]time.Time),
-		now:          time.Now,
-		deliverTTL:   hostlimits.HostDeliveryTTLMs * time.Millisecond,
-		shutdownWait: pluginShutdownWait,
+		logger:          logger.With("component", "plugins"),
+		store:           st,
+		table:           table,
+		hub:             hub,
+		status:          status,
+		blobs:           blobs,
+		blobSigner:      blobSigner,
+		data:            filepath.Join(dataDir, "plugins"),
+		sessions:        make(map[string]extserver.PluginSession),
+		tools:           make(map[string]map[string]protocol.ToolDescriptor),
+		since:           make(map[string]time.Time),
+		pageUpdates:     make(map[string][]time.Time),
+		crossCalls:      make(map[string][]time.Time),
+		crossPluginDeny: true,
+		now:             time.Now,
+		deliverTTL:      hostlimits.HostDeliveryTTLMs * time.Millisecond,
+		shutdownWait:    pluginShutdownWait,
 	}
 }
 
@@ -153,6 +168,12 @@ func (r *Runtime) PluginRegistered(session extserver.PluginSession) {
 		// become pending, dropped ones disappear, decisions survive.
 		if err := r.store.SyncPluginCapabilities(accessCtx, id, manifest.Permissions); err != nil {
 			r.logger.Warn("sync plugin capabilities", "plugin", id, "error", err)
+		}
+		// Registration replaces the page table as a whole. A plugin that stops
+		// declaring pages therefore clears the old rows instead of leaving
+		// clickable links behind.
+		if err := r.store.ReplacePluginPages(accessCtx, id, manifest.Version, manifest.Pages); err != nil {
+			r.logger.Warn("store plugin pages", "plugin", id, "error", err)
 		}
 		cancel()
 	}
@@ -255,6 +276,13 @@ func (r *Runtime) PluginRemoved(session extserver.PluginSession) {
 	delete(r.since, id)
 	r.mu.Unlock()
 	r.table.Unregister(id)
+	if r.store != nil {
+		// Keep the title and url for the greyed-out card; only availability
+		// changes. Re-registration writes available=1 again.
+		if err := r.store.SetPluginPagesAvailable(context.Background(), id, false); err != nil {
+			r.logger.Warn("mark plugin pages unavailable", "plugin", id, "error", err)
+		}
+	}
 	r.logger.Info("plugin offline", "plugin", id)
 }
 
@@ -702,29 +730,7 @@ func (r *Runtime) CallTool(ctx context.Context, caller, qualified string, argume
 // arrive separately and a dotted tool name must not be re-parsed as a plugin
 // prefix. CallTool is the qualified-name form plugins use.
 func (r *Runtime) CallToolFor(ctx context.Context, caller, pluginID, toolName string, arguments json.RawMessage) (protocol.ToolResult, error) {
-	pluginID = strings.TrimSpace(pluginID)
-	toolName = strings.TrimSpace(toolName)
-	if pluginID == "" || toolName == "" {
-		return protocol.ToolResult{}, fmt.Errorf("%w: plugin id and tool name are required", channel.ErrUnsupported)
-	}
-	arguments = normalizeJSON(arguments)
-	r.mu.RLock()
-	session, online := r.sessions[pluginID]
-	tools := r.tools[pluginID]
-	r.mu.RUnlock()
-	if !online {
-		return protocol.ToolResult{}, fmt.Errorf("%w: plugin %q is not online", channel.ErrUnavailable, pluginID)
-	}
-	descriptor, declared := tools[toolName]
-	if !declared {
-		return protocol.ToolResult{}, fmt.Errorf("%w: plugin %q has no tool %q", channel.ErrNotFound, pluginID, toolName)
-	}
-	if err := jsonschema.Validate(descriptor.InputSchema, arguments); err != nil {
-		return protocol.ToolResult{}, fmt.Errorf("%w: tool %s arguments: %v", channel.ErrInvalid, toolName, err)
-	}
-	callCtx, cancel := context.WithTimeout(ctx, r.deliverTTL)
-	defer cancel()
-	result, err := session.RunTool(callCtx, toolName, arguments)
+	result, descriptor, err := r.invokeTool(ctx, pluginID, toolName, arguments)
 	status := "ok"
 	if err != nil {
 		status = "error"
@@ -732,6 +738,41 @@ func (r *Runtime) CallToolFor(ctx context.Context, caller, pluginID, toolName st
 	_ = r.store.AddAudit(ctx, caller, "tool.call", pluginID+"."+toolName,
 		status+" schema="+string(descriptor.InputSchema))
 	return result, err
+}
+
+// invokeTool runs one declared tool after the online check and JSON Schema
+// validation. It writes no audit row: CallToolFor (admin path) and toolsCall
+// (plugin-to-plugin path) record different detail.
+func (r *Runtime) invokeTool(ctx context.Context, pluginID, toolName string,
+	arguments json.RawMessage) (protocol.ToolResult, protocol.ToolDescriptor, error) {
+	pluginID = strings.TrimSpace(pluginID)
+	toolName = strings.TrimSpace(toolName)
+	if pluginID == "" || toolName == "" {
+		return protocol.ToolResult{}, protocol.ToolDescriptor{},
+			fmt.Errorf("%w: plugin id and tool name are required", channel.ErrUnsupported)
+	}
+	arguments = normalizeJSON(arguments)
+	r.mu.RLock()
+	session, online := r.sessions[pluginID]
+	tools := r.tools[pluginID]
+	r.mu.RUnlock()
+	if !online {
+		return protocol.ToolResult{}, protocol.ToolDescriptor{},
+			fmt.Errorf("%w: plugin %q is not online", channel.ErrUnavailable, pluginID)
+	}
+	descriptor, declared := tools[toolName]
+	if !declared {
+		return protocol.ToolResult{}, protocol.ToolDescriptor{},
+			fmt.Errorf("%w: plugin %q has no tool %q", channel.ErrNotFound, pluginID, toolName)
+	}
+	if err := jsonschema.Validate(descriptor.InputSchema, arguments); err != nil {
+		return protocol.ToolResult{}, descriptor,
+			fmt.Errorf("%w: tool %s arguments: %v", channel.ErrInvalid, toolName, err)
+	}
+	callCtx, cancel := context.WithTimeout(ctx, r.deliverTTL)
+	defer cancel()
+	result, err := session.RunTool(callCtx, toolName, arguments)
+	return result, descriptor, err
 }
 
 // splitQualified resolves "<pluginId>.<toolName>". Manifest ids and tool names

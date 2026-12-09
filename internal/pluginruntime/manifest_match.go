@@ -86,6 +86,11 @@ func manifestMismatch(approved, runtime protocol.Manifest) string {
 		{"channels", sortedChannels(approved.Channels), sortedChannels(runtime.Channels)},
 		{"commands", sortedCommands(approved.Commands), sortedCommands(runtime.Commands)},
 		{"services", sortedServices(approved.Services), sortedServices(runtime.Services)},
+		// Pages are compared as a set and a missing list is normalized to an
+		// empty one on both sides: an installed package that declares pages must
+		// not 409 a runtime manifest that omits them (and the other way round)
+		// merely because nil and [] encode differently.
+		{"pages", sortedPages(approved.Pages), sortedPages(runtime.Pages)},
 		{"tools", sortedTools(approved.Tools), sortedTools(runtime.Tools)},
 	} {
 		same, err := sameJSON(section.approved, section.runtime)
@@ -177,6 +182,15 @@ func sortedCommands(commands []protocol.CommandDescriptor) []protocol.CommandDes
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// sortedPages returns a non-nil copy in page-id order. The non-nil part is
+// what makes "no pages" compare equal on both sides of the manifest check.
+func sortedPages(pages []protocol.PageDescriptor) []protocol.PageDescriptor {
+	out := make([]protocol.PageDescriptor, 0, len(pages))
+	out = append(out, pages...)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 

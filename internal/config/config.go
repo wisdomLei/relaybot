@@ -44,6 +44,12 @@ const (
 	// milliseconds. It outranks relaybot.json's sequence_window_ms.
 	EnvSequenceWindowMs = "RELAYBOT_SEQUENCE_WINDOW_MS"
 
+	// EnvCrossPluginDeny is the stage-2 rollback switch. Default true: a plugin
+	// may only call another plugin's tool after an administrator grants it.
+	// RELAYBOT_CROSS_PLUGIN_DENY=0|false restores the old behavior for the whole
+	// process; grants stay stored and apply again when the switch is back on.
+	EnvCrossPluginDeny = "RELAYBOT_CROSS_PLUGIN_DENY"
+
 	// DefaultSequenceWindowMs is the reorder window used when neither the file
 	// nor the environment sets one, or when the configured value is invalid.
 	DefaultSequenceWindowMs = 200
@@ -100,6 +106,10 @@ type Config struct {
 	// DefaultSequenceWindowMs; values outside [0, MaxSequenceWindowMs] fall back
 	// to the default. Zero flushes immediately instead of waiting.
 	SequenceWindow time.Duration
+	// CrossPluginDeny is the stage-2 default-deny rule for plugin-to-plugin
+	// tool calls. It defaults to true and is switched off only by
+	// RELAYBOT_CROSS_PLUGIN_DENY=0|false (one-process rollback).
+	CrossPluginDeny bool
 }
 
 // LoadOptions carries per-process overrides. Zero value reproduces the original
@@ -204,6 +214,7 @@ func LoadWith(opts LoadOptions) (Config, error) {
 		AdapterPackagesDir: filepath.Join(dataDir, "packages", "adapters"),
 		AdapterDataDir:     filepath.Join(dataDir, "adapters"),
 		SequenceWindow:     time.Duration(sequenceWindowMs) * time.Millisecond,
+		CrossPluginDeny:    crossPluginDenyEnabled(),
 	}
 	if !cfg.UsesAutoListen() {
 		var err error
@@ -652,6 +663,17 @@ func envBool(key string) bool {
 		return true
 	}
 	return false
+}
+
+// crossPluginDenyEnabled defaults to true: only an explicit false-like value
+// disables the stage-2 rule. An unset or unrecognized value keeps the safe
+// default.
+func crossPluginDenyEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvCrossPluginDeny))) {
+	case "0", "false", "no", "off":
+		return false
+	}
+	return true
 }
 
 func envPath(key, fallback string) string {

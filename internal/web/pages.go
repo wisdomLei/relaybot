@@ -56,6 +56,16 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request, session s
 	data.PluginInstalls = pluginInstalls
 	data.Plugins = append(data.Plugins, pluginStarting...)
 	sort.Slice(data.Plugins, func(i, j int) bool { return data.Plugins[i].ID < data.Plugins[j].ID })
+	for index := range data.Plugins {
+		// A runner process that has not registered is not online for page
+		// purposes; its stored rows stay visible but disabled.
+		view := &data.Plugins[index]
+		view.Pages = s.pluginPageViews(r.Context(), view.ID, view.Registered)
+	}
+	for index := range data.PluginInstalls {
+		data.PluginInstalls[index].Pages = s.pluginPageViews(r.Context(), data.PluginInstalls[index].ID, false)
+	}
+	s.loadPluginToolGrants(r.Context(), data.Plugins)
 	data.PluginsOnline = len(data.Plugins)
 	if s.pluginController != nil {
 		data.PluginRunnerAvailable = s.pluginController.RunnerConfigured()
