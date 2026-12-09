@@ -23,6 +23,13 @@ type PluginInstallView struct {
 	Running     bool      `json:"running"`
 	PID         int       `json:"pid,omitempty"`
 	InstalledAt time.Time `json:"installedAt"`
+
+	// Entry, ExecutableHash and PackageHash are not part of the panel's JSON
+	// contract. They back the local control API (web/ctl.go), which builds its
+	// own object; json:"-" keeps every existing panel response unchanged.
+	Entry          string `json:"-"`
+	ExecutableHash string `json:"-"`
+	PackageHash    string `json:"-"`
 }
 
 // PluginProcessView is the runner's minimal process status.
@@ -31,6 +38,7 @@ type PluginProcessView struct {
 	PID       int       `json:"pid,omitempty"`
 	StartedAt time.Time `json:"startedAt,omitempty"`
 	ExitCode  *int      `json:"exitCode,omitempty"`
+	ExitedAt  time.Time `json:"exitedAt,omitempty"`
 }
 
 // PluginToolPreview is one tool in an install preview.

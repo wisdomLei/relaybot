@@ -224,6 +224,9 @@ sh scripts/build.sh
 [`docs/unified-model.md`](docs/unified-model.md) 与
 [`docs/platform-boundaries.md`](docs/platform-boundaries.md)。
 
+本机运维可以用 `relaybot ctl plugin ...` 查看和操作插件进程（启动、停止、重启、
+日志），见 [`docs/plugin-control-cli.md`](docs/plugin-control-cli.md)。
+
 ## 适配器与插件开发
 
 适配器和插件都以**独立进程**接入宿主，通过扩展协议注册，不需要把代码编译进宿主：

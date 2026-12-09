@@ -69,6 +69,15 @@ jobs:
       - name: Test
         run: go test ./... -count=1
 
+      # Release builds use -H windowsgui. Prove a GUI-subsystem binary still
+      # writes redirected stdout, which `relaybot ctl` and `limits` rely on.
+      - name: GUI output smoke test
+        if: runner.os == 'Windows'
+        run: |
+          go build -ldflags "-H windowsgui" -o relaybot-gui.exe ./cmd/relaybot
+          ./relaybot-gui.exe limits --json > limits.json
+          if ((Get-Item limits.json).Length -lt 100) { throw "gui exe produced no redirected output" }
+
   smoke-host:
     name: smoke host
     # 冒烟只等 ubuntu 构建；macOS/Windows 排队或取消不会连带跳过冒烟。

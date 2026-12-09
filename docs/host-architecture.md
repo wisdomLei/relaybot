@@ -361,6 +361,8 @@ v1 只有一种插件：通过扩展协议注册、拥有 session 的插件。
 进程从哪里来由部署决定：插件可以手工启动，也可以打成 zip 包交给宿主安装，再由可选的
 runner（宿主可执行文件的 `--mode=runner`）按安装记录拉起。安装、预览、哈希校验、runner 协议和注入的
 环境变量见 `docs/plugin-contract.md` 第 11 节；宿主安装包时从不执行包内代码。
+运维也可以在宿主本机用 `relaybot ctl plugin list|status|start|stop|restart|logs`
+查看和操作这些进程，见 `docs/plugin-control-cli.md`。
 
 ### 6.3 插件输入
 

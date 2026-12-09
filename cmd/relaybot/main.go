@@ -19,6 +19,7 @@ import (
 
 	"github.com/wisdomLei/relaybot/internal/app"
 	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/ctl"
 	"github.com/wisdomLei/relaybot/internal/demo"
 )
 
@@ -37,6 +38,10 @@ func main() {
 			// Demo-only data seeding. It never runs as part of the normal host.
 			runSubcommand("demo-seed", runDemoSeed, os.Args[2:])
 			return
+		case "ctl":
+			// `relaybot ctl` drives plugin lifecycle through the loopback
+			// control API; it is a client of a running host, not a mode.
+			os.Exit(ctl.Run(os.Args[2:], os.Stdout, os.Stderr))
 		}
 	}
 

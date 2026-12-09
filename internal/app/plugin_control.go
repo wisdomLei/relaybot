@@ -78,6 +78,7 @@ func (p pluginControl) Status(ctx context.Context, pluginID string) (web.PluginP
 	return web.PluginProcessView{
 		Running: status.Running, PID: status.PID,
 		StartedAt: status.StartedAt, ExitCode: status.ExitCode,
+		ExitedAt: status.ExitedAt,
 	}, nil
 }
 
@@ -106,6 +107,7 @@ func installView(item store.PluginInstallation) web.PluginInstallView {
 	view := web.PluginInstallView{
 		ID: item.PluginID, DisplayName: item.DisplayName, Version: item.Version,
 		Autostart: item.Autostart, InstalledAt: installedAt,
+		Entry: item.Entry, ExecutableHash: item.ExecutableHash, PackageHash: item.PackageHash,
 	}
 	if item.Runtime == pluginpkg.RuntimeScript {
 		view.Runtime = item.Runtime

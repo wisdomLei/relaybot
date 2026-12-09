@@ -69,6 +69,7 @@ type Config struct {
 	SetupTokenPath     string
 	ExtListenAddr      string
 	ExtTokenPath       string
+	CTLTokenPath       string // token for the loopback /ctl/v1 API; generated on first start
 	ExtRemoteAllowlist []string
 	ListenAddr         string
 	PublicBaseURL      string
@@ -191,6 +192,7 @@ func LoadWith(opts LoadOptions) (Config, error) {
 		SetupTokenPath:     filepath.Join(dataDir, "setup-token.txt"),
 		ExtListenAddr:      envString("RELAYBOT_EXT_LISTEN", ""),
 		ExtTokenPath:       filepath.Join(dataDir, "secrets", "extension.token"),
+		CTLTokenPath:       filepath.Join(dataDir, "secrets", "ctl.token"),
 		ExtRemoteAllowlist: splitList(os.Getenv("RELAYBOT_EXT_ALLOWLIST")),
 		ListenAddr:         listenAddr,
 		PublicBaseURL:      strings.TrimRight(os.Getenv("RELAYBOT_PUBLIC_URL"), "/"),

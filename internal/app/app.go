@@ -25,6 +25,7 @@ import (
 	"github.com/wisdomLei/relaybot/internal/channelhub"
 	"github.com/wisdomLei/relaybot/internal/channelstatus"
 	"github.com/wisdomLei/relaybot/internal/config"
+	"github.com/wisdomLei/relaybot/internal/ctl"
 	"github.com/wisdomLei/relaybot/internal/dispatch"
 	"github.com/wisdomLei/relaybot/internal/engine"
 	"github.com/wisdomLei/relaybot/internal/extserver"
@@ -188,6 +189,15 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	panel, err := web.New(cfg, st, logger)
 	if err != nil {
 		return err
+	}
+	// `relaybot ctl` authenticates with its own loopback token rather than the
+	// panel session. A failure here only disables /ctl (the whole group then
+	// answers 404); the panel and the extension protocol keep working. The
+	// token value itself is never logged.
+	if ctlToken, ctlErr := ctl.EnsureToken(cfg.CTLTokenPath); ctlErr != nil {
+		logger.Warn("local control token unavailable; relaybot ctl is disabled", "error", ctlErr)
+	} else {
+		panel.SetCtlToken(ctlToken)
 	}
 	panel.SetChannelStatus(channelStatus)
 	panel.SetExtensionHandler(extServer.Handler())

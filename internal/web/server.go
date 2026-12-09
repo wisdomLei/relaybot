@@ -88,6 +88,15 @@ type Server struct {
 	// is verified. It is nil until the host wires the callback; the endpoint
 	// answers 503 in that case.
 	shutdown func()
+	// ctlToken authenticates the loopback-only control API under /ctl/v1. It is
+	// empty until SetCtlToken is called; the whole /ctl group then answers 404.
+	ctlToken string
+	// ctlLocks serializes lifecycle actions per plugin id so two concurrent
+	// `relaybot ctl plugin restart` calls cannot interleave.
+	ctlLocks sync.Map
+	// boundAddr is the actual listener address once Serve has bound it. It is
+	// used by GET /ctl/v1/ping, which reports where the host is reachable.
+	boundAddr string
 	// pendingUploads holds a previewed package until the administrator confirms
 	// installation. Entries expire and are deleted after one install.
 	uploadMu sync.Mutex
@@ -273,12 +282,26 @@ func (s *Server) Handler() http.Handler {
 	adapterMux.Handle("GET /adapters/{adapterId}/logs", s.auth(s.handleAdapterLogs))
 	adapterMux.Handle("POST /adapters/{adapterId}/uninstall", s.auth(s.handleAdapterUninstall))
 
+	// The local control API lives on its own mux so it never shares a pattern
+	// with the panel's catch-all routes and never touches the cookie session.
+	ctlMux := s.ctlRoutes()
+
 	// The internal shutdown path is dispatched before the mux so a disabled
 	// endpoint is indistinguishable from a missing one (404 for every method),
 	// and so it can coexist with the catch-all "GET /" route.
 	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/internal/shutdown" {
 			s.handleInternalShutdown(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/ctl/") {
+			// With no token the whole group is indistinguishable from a missing
+			// path, exactly like the shutdown endpoint above.
+			if s.ctlToken == "" {
+				http.NotFound(w, r)
+				return
+			}
+			s.ctlGate(ctlMux).ServeHTTP(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/adapters/") {
@@ -382,6 +405,11 @@ func (s *Server) Run(ctx context.Context) error {
 // Serve serves the panel on an already-bound listener until ctx is cancelled.
 // The caller owns the listener and must close it if Serve is not reached.
 func (s *Server) Serve(ctx context.Context, listener net.Listener) error {
+	if listener != nil {
+		// Read by /ctl/v1/ping. Serve builds the handler after this write, so
+		// requests cannot observe the field change.
+		s.boundAddr = listener.Addr().String()
+	}
 	server := &http.Server{
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
