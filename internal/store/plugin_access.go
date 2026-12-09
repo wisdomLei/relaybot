@@ -179,6 +179,13 @@ func (s *Store) DeletePluginState(ctx context.Context, pluginID string) error {
 			return err
 		}
 	}
+	// A revoked plugin must not keep authorizations in either direction: as a
+	// callee its tools disappear with it, and as a caller its grants would
+	// silently come back if the id were reused.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM plugin_tool_grants WHERE caller_plugin=? OR callee_plugin=?`, pluginID, pluginID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

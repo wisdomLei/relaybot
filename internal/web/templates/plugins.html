@@ -505,6 +505,47 @@
         {{end}}
       </div>
 
+      {{if .ToolGrants}}
+      <div class="block">
+        <div class="block-head">
+          <h3>允许其他插件调用</h3>
+          <span class="cap">默认拒绝 · 改动即时生效</span>
+        </div>
+        <p class="hint">其他插件通过 <code>tools.call</code> 调用本插件时，必须在这里逐个工具授权。「授权整个插件」只展开为此刻已有的工具，以后新增的工具默认未授权；撤销立即生效。</p>
+        {{range .ToolGrants}}{{$caller := .CallerID}}
+        <div class="tool-grant">
+          <div class="tool-grant-head">
+            <span><strong>{{.CallerName}}</strong> <span class="muted mono">{{.CallerID}}</span></span>
+            <form method="post" action="/plugins/{{$plugin}}/tool-grants/whole">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="caller" value="{{$caller}}">
+              <input type="hidden" name="granted" value="{{if .Whole}}0{{else}}1{{end}}">
+              <button class="sm ghost" type="submit">{{if .Whole}}撤销整个插件{{else}}授权整个插件{{end}}</button>
+            </form>
+          </div>
+          <div class="tool-grant-tools">
+            {{range .Tools}}
+            <form method="post" action="/plugins/{{$plugin}}/tool-grants" class="tool-grant-item">
+              <input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="caller" value="{{$caller}}">
+              <input type="hidden" name="tool" value="{{.Name}}">
+              <input type="hidden" name="granted" value="{{if .Granted}}0{{else}}1{{end}}">
+              <button class="switch bare" type="submit" role="switch"
+                      aria-checked="{{if .Granted}}true{{else}}false{{end}}"
+                      aria-label="允许 {{$caller}} 调用 {{.Name}}"
+                      title="{{if .Granted}}已授权，点击撤销{{else}}未授权，点击允许{{end}}">
+                <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+              </button>
+              <span class="mono">{{.Name}}</span>
+              {{if .Description}}<span class="muted">{{.Description}}</span>{{end}}
+            </form>
+            {{end}}
+          </div>
+        </div>
+        {{end}}
+      </div>
+      {{end}}
+
       <details class="section danger">
         <summary>卸载插件</summary>
         <p class="hint">卸载会删除这个插件在宿主里的全部记录：宿主服务授权、数据权限、会话名单、已保存的设置和安装记录。<strong>消息、会话、联系人和审计历史属于全局数据，不会被动。</strong>插件的私有数据目录按下面选的方式处置。</p>

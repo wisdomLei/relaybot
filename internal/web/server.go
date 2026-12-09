@@ -230,6 +230,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /plugins/capabilities/approve", s.auth(s.handlePluginCapabilitiesApprove))
 	mux.HandleFunc("POST /plugins/{pluginId}/capabilities", s.auth(s.handlePluginCapabilityUpdate))
 	mux.HandleFunc("POST /plugins/{pluginId}/capabilities/revoke", s.auth(s.handlePluginCapabilitiesRevoke))
+	mux.HandleFunc("POST /plugins/{pluginId}/tool-grants", s.auth(s.handlePluginToolGrant))
+	mux.HandleFunc("POST /plugins/{pluginId}/tool-grants/whole", s.auth(s.handlePluginToolGrantWhole))
 	mux.HandleFunc("POST /api/plugins/{pluginId}/tools/{toolName}/invoke", s.auth(s.handlePluginToolInvoke))
 	mux.HandleFunc("POST /plugins/{pluginId}/settings", s.auth(s.handlePluginSettingsSave))
 	mux.HandleFunc("POST /plugins/{pluginId}/settings/clear", s.auth(s.handlePluginSettingsClear))

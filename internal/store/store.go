@@ -266,6 +266,19 @@ CREATE TABLE IF NOT EXISTS plugin_pages (
 );
 CREATE INDEX IF NOT EXISTS idx_plugin_pages_plugin ON plugin_pages(plugin_id);
 
+-- Cross-plugin tool calls are denied unless a row grants one tool from a caller
+-- to a callee. An "entire plugin" grant is expanded into one row per tool that
+-- existed at grant time, so tools added later start unauthorized.
+CREATE TABLE IF NOT EXISTS plugin_tool_grants (
+	caller_plugin TEXT NOT NULL,
+	callee_plugin TEXT NOT NULL,
+	tool          TEXT NOT NULL,
+	granted_at    TEXT NOT NULL,
+	granted_by    TEXT NOT NULL,
+	PRIMARY KEY (caller_plugin, callee_plugin, tool)
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_tool_grants_callee ON plugin_tool_grants(callee_plugin);
+
 CREATE TABLE IF NOT EXISTS plugin_installations (
 	plugin_id TEXT PRIMARY KEY,
 	version TEXT NOT NULL,

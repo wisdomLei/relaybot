@@ -726,25 +726,182 @@ func unscopeIdentity(id channel.ChannelID, identity string) string {
 	return identity
 }
 
+const (
+	// crossCallsPerMinute bounds one caller/callee pair. The limit counts calls
+	// that passed the grant check; a denied call never reaches the callee.
+	crossCallsPerMinute = 120
+	crossCallWindow     = time.Minute
+	// maxToolResultBytes caps what a plugin receives from another plugin's
+	// tool. A larger result is truncated and audited, never silently accepted.
+	maxToolResultBytes = 1 << 20
+	maxToolViaRunes    = 64
+)
+
+// toolCallResponse is the tools.call result shape returned to the caller.
+type toolCallResponse struct {
+	Content    []protocol.Segment `json:"content,omitempty"`
+	Structured json.RawMessage    `json:"structured,omitempty"`
+	Truncated  bool               `json:"truncated,omitempty"`
+}
+
 func (r *Runtime) toolsCall(ctx context.Context, pluginID string, payload json.RawMessage) (json.RawMessage, error) {
 	var request struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
+		// Via is the caller's own description of where the call came from
+		// (for example "page:board"). It is recorded as a claim, never trusted.
+		Via string `json:"via"`
 	}
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return nil, fmt.Errorf("tools.call: %w", err)
 	}
-	if strings.TrimSpace(request.Name) == "" {
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
 		return nil, fmt.Errorf("tools.call: name is required")
 	}
-	if strings.HasPrefix(request.Name, pluginID+".") {
+	callee, toolName := r.splitQualified(name)
+	if callee == "" || toolName == "" {
+		return nil, fmt.Errorf("%w: tool name must be <plugin>.<tool>", channel.ErrUnsupported)
+	}
+	if callee == pluginID {
 		return nil, fmt.Errorf("%w: a plugin cannot call its own tool", channel.ErrPermission)
 	}
-	result, err := r.CallTool(ctx, "plugin:"+pluginID, request.Name, request.Arguments)
+	via := normalizeVia(request.Via)
+	target := callee + "." + toolName
+	r.mu.RLock()
+	crossDeny := r.crossPluginDeny
+	r.mu.RUnlock()
+	if crossDeny && r.store != nil {
+		granted, err := r.store.PluginToolGranted(ctx, pluginID, callee, toolName)
+		if err != nil {
+			return nil, err
+		}
+		if !granted {
+			_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "tool.call", target,
+				"target="+target+" status=denied reason=no-grant via="+via)
+			return nil, fmt.Errorf("%w: calling another plugin's tools requires administrator approval",
+				channel.ErrPermission)
+		}
+	}
+	if !r.allowCrossCall(pluginID, callee) {
+		_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "tool.call", target,
+			"target="+target+" status=denied reason=rate-limited via="+via)
+		return nil, fmt.Errorf("%w: at most %d calls per minute to %s",
+			channel.ErrRateLimited, crossCallsPerMinute, callee)
+	}
+	result, descriptor, err := r.invokeTool(ctx, callee, toolName, request.Arguments)
+	resultStatus := "ok"
+	if err != nil {
+		resultStatus = "error"
+	}
+	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "tool.call", target,
+		"target="+target+" status=granted result="+resultStatus+" via="+via+
+			" schema="+string(descriptor.InputSchema))
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"content": result.Content, "structured": result.Structured})
+	response, marshalErr := json.Marshal(toolCallResponse{
+		Content: result.Content, Structured: result.Structured,
+	})
+	if marshalErr != nil {
+		return nil, marshalErr
+	}
+	if len(response) <= maxToolResultBytes {
+		return response, nil
+	}
+	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "tool.result.truncated", target,
+		fmt.Sprintf("target=%s status=granted via=%s bytes=%d limit=%d",
+			target, via, len(response), maxToolResultBytes))
+	return truncateToolResponse(result), nil
+}
+
+// allowCrossCall records one granted cross-plugin call and reports whether the
+// (caller, callee) pair is still under its per-minute limit.
+func (r *Runtime) allowCrossCall(caller, callee string) bool {
+	now := r.now()
+	key := caller + "\x00" + callee
+	r.limitMu.Lock()
+	defer r.limitMu.Unlock()
+	window := r.crossCalls[key]
+	cutoff := now.Add(-crossCallWindow)
+	kept := window[:0]
+	for _, stamp := range window {
+		if stamp.After(cutoff) {
+			kept = append(kept, stamp)
+		}
+	}
+	if len(kept) >= crossCallsPerMinute {
+		r.crossCalls[key] = kept
+		return false
+	}
+	r.crossCalls[key] = append(kept, now)
+	return true
+}
+
+// SetCrossPluginDeny turns the stage-2 default deny on or off. Turning it off
+// restores the old behavior where any approved tools.call may reach any
+// plugin's tool; grants stay in the database and apply again when re-enabled.
+func (r *Runtime) SetCrossPluginDeny(enabled bool) {
+	r.mu.Lock()
+	r.crossPluginDeny = enabled
+	r.mu.Unlock()
+}
+
+// normalizeVia keeps the caller's self-reported origin readable in audit rows
+// without letting it inject control characters or unbounded text.
+func normalizeVia(value string) string {
+	value = strings.TrimSpace(value)
+	value = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, value)
+	runes := []rune(value)
+	if len(runes) > maxToolViaRunes {
+		value = string(runes[:maxToolViaRunes]) + "…"
+	}
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
+// truncateToolResponse builds a response that fits the 1 MiB budget. It keeps
+// as much of the leading text content as fits, drops structured data, and marks
+// the result truncated.
+func truncateToolResponse(result protocol.ToolResult) json.RawMessage {
+	limit := maxToolResultBytes - 512
+	kept := make([]protocol.Segment, 0, len(result.Content))
+	for _, segment := range result.Content {
+		candidate := segment
+		for {
+			response := toolCallResponse{Content: append(kept, candidate), Truncated: true}
+			raw, err := json.Marshal(response)
+			if err == nil && len(raw) <= limit {
+				kept = append(kept, candidate)
+				break
+			}
+			if candidate.Type != "text" || candidate.Text == "" {
+				candidate = protocol.Segment{}
+				break
+			}
+			runes := []rune(candidate.Text)
+			if len(runes) <= 1 {
+				candidate = protocol.Segment{}
+				break
+			}
+			candidate.Text = string(runes[:len(runes)/2])
+		}
+		if candidate.Type == "" {
+			break
+		}
+	}
+	response, err := json.Marshal(toolCallResponse{Content: kept, Truncated: true})
+	if err != nil || len(response) > maxToolResultBytes {
+		return json.RawMessage(`{"truncated":true}`)
+	}
+	return response
 }
 
 type channelInfo struct {

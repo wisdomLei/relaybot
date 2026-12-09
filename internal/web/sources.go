@@ -154,6 +154,23 @@ type PluginPageView struct {
 	Available bool   `json:"available"`
 }
 
+// ToolGrantToolView is one caller tool and whether this callee granted it.
+type ToolGrantToolView struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Granted     bool   `json:"granted"`
+}
+
+// ToolGrantCallerView groups the tools of one calling plugin. Whole is true
+// when every tool that exists right now is granted; a tool added later starts
+// ungranted even if Whole was true.
+type ToolGrantCallerView struct {
+	CallerID   string               `json:"callerId"`
+	CallerName string               `json:"callerName"`
+	Tools      []ToolGrantToolView  `json:"tools"`
+	Whole      bool                 `json:"whole"`
+}
+
 // PluginScopeView is one conversation in a plugin's access list.
 type PluginScopeView struct {
 	ID   string `json:"id"`
@@ -222,6 +239,9 @@ type PluginView struct {
 	// Pages are loopback pages the plugin registered (pages v1). They are shown
 	// in their own card section; an unavailable page stays visible but greyed.
 	Pages []PluginPageView `json:"pages,omitempty"`
+	// ToolGrants is the callee view of cross-plugin tool permissions: which
+	// online plugin may call which of this plugin's tools.
+	ToolGrants []ToolGrantCallerView `json:"toolGrants,omitempty"`
 }
 
 // HostView is the host's own runtime state. It carries no message traffic:

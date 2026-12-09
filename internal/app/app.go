@@ -125,6 +125,7 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	triggerTable := dispatch.NewTable()
 	messageEngine.SetTriggerTable(triggerTable)
 	plugins := pluginruntime.New(st, triggerTable, hub, channelStatus, blobs, blobSigner, cfg.DataDir, logger)
+	plugins.SetCrossPluginDeny(cfg.CrossPluginDeny)
 	messageEngine.SetPluginDispatcher(plugins.Deliver)
 	messageEngine.SetRecallDispatcher(plugins.DeliverRecall)
 	messageEngine.SetBotCommandHandler(plugins.HandleBotCommand)

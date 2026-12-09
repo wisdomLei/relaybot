@@ -65,6 +65,7 @@ func (s *Server) handlePlugins(w http.ResponseWriter, r *http.Request, session s
 	for index := range data.PluginInstalls {
 		data.PluginInstalls[index].Pages = s.pluginPageViews(r.Context(), data.PluginInstalls[index].ID, false)
 	}
+	s.loadPluginToolGrants(r.Context(), data.Plugins)
 	data.PluginsOnline = len(data.Plugins)
 	if s.pluginController != nil {
 		data.PluginRunnerAvailable = s.pluginController.RunnerConfigured()
