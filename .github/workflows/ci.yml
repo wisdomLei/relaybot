@@ -82,6 +82,17 @@ jobs:
           if ($proc.ExitCode -ne 0) { Get-Content limits.err; throw "gui exe exited with $($proc.ExitCode)" }
           if ((Get-Item limits.json).Length -lt 100) { throw "gui exe produced no redirected output" }
           $null = Get-Content limits.json -Raw | ConvertFrom-Json
+          if ((Get-Item limits.err).Length -ne 0) { Get-Content limits.err; throw "limits wrote to stderr" }
+          # ctl 的流契约：宿主不可达时 stdout 留空，JSON 错误信封只写 stderr。
+          # 1.2.4 曾把 STD_OUTPUT_HANDLE 写成 -12，成功路径的 JSON 全部落进 stderr。
+          $dead = Join-Path $PWD 'dead-data'
+          New-Item -ItemType Directory (Join-Path $dead 'secrets') -Force | Out-Null
+          Set-Content -LiteralPath (Join-Path $dead 'runtime.json') -Value '{"listen":"127.0.0.1:1","pid":1}'
+          Set-Content -LiteralPath (Join-Path $dead 'secrets\ctl.token') -Value 'ci-token'
+          $ctl = Start-Process -FilePath ./relaybot-gui.exe -ArgumentList 'ctl','--json','--data-dir',$dead,'plugin','list' -NoNewWindow -Wait -PassThru -RedirectStandardOutput ctl.json -RedirectStandardError ctl.err
+          if ($ctl.ExitCode -ne 2) { throw "ctl should exit 2 without a host, got $($ctl.ExitCode)" }
+          if ((Get-Item ctl.json).Length -ne 0) { throw "ctl wrote to stdout on failure" }
+          if ((Get-Content ctl.err -Raw | ConvertFrom-Json).error.code -ne 'unreachable') { Get-Content ctl.err; throw "ctl error envelope missing from stderr" }
 
   smoke-host:
     name: smoke host
