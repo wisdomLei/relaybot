@@ -36,6 +36,18 @@ func (s *Store) PluginConfigValues(ctx context.Context, pluginID string) (json.R
 	return json.RawMessage(raw), nil
 }
 
+// DeletePluginConfig removes the stored settings document of one plugin. It is
+// the rollback of a first save whose push was refused: the plugin had no row
+// before, so restoring it means leaving no row behind.
+func (s *Store) DeletePluginConfig(ctx context.Context, pluginID string) error {
+	pluginID = strings.TrimSpace(pluginID)
+	if pluginID == "" {
+		return errors.New("store: plugin id is required")
+	}
+	_, err := s.db.ExecContext(ctx, `DELETE FROM plugin_config WHERE plugin_id=?`, pluginID)
+	return err
+}
+
 // SavePluginConfig replaces the whole settings object of one plugin.
 func (s *Store) SavePluginConfig(ctx context.Context, pluginID string, values json.RawMessage) error {
 	pluginID = strings.TrimSpace(pluginID)

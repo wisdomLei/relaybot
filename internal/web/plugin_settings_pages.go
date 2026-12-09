@@ -13,6 +13,7 @@ import (
 	"github.com/wisdomLei/relaybot/internal/hostlimits"
 	"github.com/wisdomLei/relaybot/internal/jsonschema"
 	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // settingsMaxBytes caps one plugin's stored settings document. Nested forms
@@ -47,13 +48,18 @@ func (s *Server) handlePluginSettingsSave(w http.ResponseWriter, r *http.Request
 		s.redirect(w, r, "", "该插件的设置 schema 无法解析")
 		return
 	}
-	stored := map[string]json.RawMessage{}
-	if raw, err := s.store.PluginConfigValues(r.Context(), pluginID); err != nil {
+	// previous is the document exactly as stored before this request. A refused
+	// push rolls the row back to it; with no row before, the rollback removes
+	// the row this request created.
+	previous, err := s.store.PluginConfigValues(r.Context(), pluginID)
+	if err != nil {
 		s.logger.Warn("load plugin settings", "plugin", pluginID, "error", err)
 		s.redirect(w, r, "", "读取已保存的设置失败")
 		return
-	} else if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &stored)
+	}
+	stored := map[string]json.RawMessage{}
+	if len(previous) > 0 {
+		_ = json.Unmarshal(previous, &stored)
 	}
 
 	if err := r.ParseForm(); err != nil {
@@ -102,8 +108,18 @@ func (s *Server) handlePluginSettingsSave(w http.ResponseWriter, r *http.Request
 	if jsonPosted {
 		auditDetail = "settings_json"
 	}
+	// The plugin gets the new document before it is recorded as saved: a plugin
+	// that refuses it leaves the host on the old document, so the audit must
+	// not claim the new one is live.
+	if err := s.deliverPluginSettings(r.Context(), pluginID); err != nil {
+		s.logger.Warn("push plugin settings", "plugin", pluginID, "error", err)
+		problem := s.rollbackPluginSettings(r.Context(), pluginID, previous, err)
+		_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.save.failed", pluginID, auditDetail)
+		s.redirect(w, r, "", problem)
+		return
+	}
 	_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.save", pluginID, auditDetail)
-	s.pushPluginSettings(w, r, pluginID, "已保存设置并下发")
+	s.redirect(w, r, "已保存设置并下发", "")
 }
 
 // copySettings returns a shallow copy of a settings document. The caller edits
@@ -226,12 +242,14 @@ func (s *Server) handlePluginSettingsClear(w http.ResponseWriter, r *http.Reques
 		s.redirect(w, r, "", "该插件没有这个设置项")
 		return
 	}
-	stored := map[string]json.RawMessage{}
-	if raw, err := s.store.PluginConfigValues(r.Context(), pluginID); err != nil {
+	previous, err := s.store.PluginConfigValues(r.Context(), pluginID)
+	if err != nil {
 		s.redirect(w, r, "", "读取已保存的设置失败")
 		return
-	} else if len(raw) > 0 {
-		_ = json.Unmarshal(raw, &stored)
+	}
+	stored := map[string]json.RawMessage{}
+	if len(previous) > 0 {
+		_ = json.Unmarshal(previous, &stored)
 	}
 	delete(stored, name)
 	document, err := json.Marshal(stored)
@@ -244,24 +262,58 @@ func (s *Server) handlePluginSettingsClear(w http.ResponseWriter, r *http.Reques
 		s.redirect(w, r, "", "清除设置失败")
 		return
 	}
+	// A cleared field the plugin never accepted must not stay cleared: the
+	// plugin keeps enforcing the old document, so the host restores it too.
+	if err := s.deliverPluginSettings(r.Context(), pluginID); err != nil {
+		s.logger.Warn("push plugin settings", "plugin", pluginID, "error", err)
+		problem := s.rollbackPluginSettings(r.Context(), pluginID, previous, err)
+		_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.clear.failed", pluginID, name)
+		s.redirect(w, r, "", problem)
+		return
+	}
 	_ = s.store.AddAudit(r.Context(), session.Actor, "plugin.settings.clear", pluginID, name)
-	s.pushPluginSettings(w, r, pluginID, "已清除 "+name)
+	s.redirect(w, r, "已清除 "+name, "")
 }
 
-// pushPluginSettings hands the stored document to the live session. A failure
-// is reported but the stored settings stay: the plugin gets them again when it
-// re-registers.
-func (s *Server) pushPluginSettings(w http.ResponseWriter, r *http.Request, pluginID, message string) {
+// deliverPluginSettings hands the stored document to the live session. A nil
+// pusher is a no-op: the plugin receives the values when it registers, exactly
+// as before a runtime existed.
+func (s *Server) deliverPluginSettings(ctx context.Context, pluginID string) error {
 	if s.settingsPusher == nil {
-		s.redirect(w, r, message, "")
-		return
+		return nil
 	}
-	if err := s.settingsPusher(r.Context(), pluginID); err != nil {
-		s.logger.Warn("push plugin settings", "plugin", pluginID, "error", err)
-		s.redirect(w, r, "设置已保存，但下发给插件失败："+s.publicError(err), "")
-		return
+	return s.settingsPusher(ctx, pluginID)
+}
+
+// rollbackPluginSettings puts the plugin_config row back to the document it
+// held before the request and returns the operator-facing error. When the
+// plugin had no row, deleting the one this request created is the exact
+// rollback. A failed restore is logged and named in the error: the operator
+// must know the host may still hold a value the plugin refused.
+func (s *Server) rollbackPluginSettings(ctx context.Context, pluginID string, previous json.RawMessage, pushErr error) string {
+	offline := errors.Is(pushErr, channel.ErrUnavailable)
+	problem := "保存失败：插件拒绝该配置：" + s.publicError(pushErr)
+	if offline {
+		problem = "保存失败：插件不在线：" + s.publicError(pushErr)
 	}
-	s.redirect(w, r, message, "")
+	restoreErr := s.restorePluginSettings(ctx, pluginID, previous)
+	if restoreErr != nil {
+		s.logger.Warn("restore plugin settings", "plugin", pluginID, "error", restoreErr)
+		return problem + "（恢复原配置失败：" + s.publicError(restoreErr) + "，可能仍保留了新值）"
+	}
+	if offline {
+		return "保存失败：插件不在线，已恢复原配置：" + s.publicError(pushErr)
+	}
+	return problem + "（已恢复原配置）"
+}
+
+// restorePluginSettings writes the previous document back, or deletes the row
+// when the plugin had none.
+func (s *Server) restorePluginSettings(ctx context.Context, pluginID string, previous json.RawMessage) error {
+	if len(previous) == 0 {
+		return s.store.DeletePluginConfig(ctx, pluginID)
+	}
+	return s.store.SavePluginConfig(ctx, pluginID, previous)
 }
 
 // pluginSettingsSchema returns the schema the plugin registered with. It is nil
