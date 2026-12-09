@@ -39,14 +39,18 @@ jobs:
 
   build-vet-test:
     name: build/vet/test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - windows-latest
-          - macos-latest
+        include:
+          - os: windows-latest
+          # 公开仓库的 macos-latest 是 arm64；容量紧张时任务排满 15 分钟也拿
+          # 不到 runner 会被取消（"not acquired by Runner of type hosted"）。
+          # Intel 镜像避开了这条队列，同时仍产出同名的 required check。
+          - os: macos-latest
+            runner: macos-15-intel
     env:
       # 只在当前仓库的 go.mod/go.sum 上构建；CI 检出里没有上层 go.work，
       # 显式关闭可避免开发者误提交 workspace 配置后行为漂移。
