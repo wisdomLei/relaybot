@@ -58,9 +58,11 @@ type Result struct {
 // Evaluate applies the wake rules. In addressed mode, the three wake conditions
 // are sentence-initial bot mention, quoting the bot, and owner. Owner mode wakes
 // only the owner: private chats use it so a stranger's @ or quote cannot invoke
-// a plugin. Ambient mode wakes every message and is opt-in. When the
-// sentence-initial mention is the bot, exactly that mention and its @ token are
-// removed; later bot mentions stay as parameters.
+// a plugin. Ambient mode wakes every message and is opt-in; a message whose
+// body starts with the bot mention is still reported as a mention wake, with
+// the @ token stripped as usual, while every other ambient message reports an
+// ambient wake. When the sentence-initial mention is the bot, exactly that
+// mention and its @ token are removed; later bot mentions stay as parameters.
 func Evaluate(input Input) Result {
 	result := Result{
 		Body:     input.Body,
@@ -71,6 +73,7 @@ func Evaluate(input Input) Result {
 		result.Awake = true
 		result.Reason = WakeAmbient
 		if ok {
+			result.Reason = WakeMention
 			result.Body = body
 			result.Mentions = mentions
 		}

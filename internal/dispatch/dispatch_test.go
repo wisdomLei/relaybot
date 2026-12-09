@@ -95,6 +95,184 @@ func TestEvaluateAmbientProcessesEverything(t *testing.T) {
 	}
 }
 
+func TestEvaluateAmbientWakeTable(t *testing.T) {
+	const (
+		bot   = "wechat:default/bot"
+		other = "wechat:default/other"
+	)
+	botQuote := &channel.Quote{Sender: channel.Actor{ID: bot}}
+
+	cases := []struct {
+		name         string
+		input        Input
+		wantAwake    bool
+		wantReason   WakeReason
+		wantBody     string
+		wantMentions []string
+	}{
+		{
+			name: "leading mention is stripped and reported as mention",
+			input: Input{
+				Body:     "  @bot 正文",
+				Mentions: mentions(bot, other),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeMention,
+			wantBody:     "正文",
+			wantMentions: []string{other},
+		},
+		{
+			name: "only mention with no body",
+			input: Input{
+				Body:     "@bot",
+				Mentions: mentions(bot),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeMention,
+			wantBody:     "",
+			wantMentions: nil,
+		},
+		{
+			name: "no mention stays ambient",
+			input: Input{
+				Body:     "随便聊聊",
+				Mentions: mentions(other),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "随便聊聊",
+			wantMentions: []string{other},
+		},
+		{
+			name: "non-leading mention stays ambient and unchanged",
+			input: Input{
+				Body:     "你好 @bot",
+				Mentions: mentions(bot),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "你好 @bot",
+			wantMentions: []string{bot},
+		},
+		{
+			name: "quoting the bot without a mention stays ambient",
+			input: Input{
+				Body:  "继续",
+				Quote: botQuote,
+				BotID: bot,
+				Mode:  ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "继续",
+			wantMentions: nil,
+		},
+		{
+			name: "leading mention plus quote reports mention",
+			input: Input{
+				Body:     "@bot 继续",
+				Mentions: mentions(bot),
+				Quote:    botQuote,
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeMention,
+			wantBody:     "继续",
+			wantMentions: nil,
+		},
+		{
+			name: "first mention is bot but body does not start with @",
+			input: Input{
+				Body:     "你好 @bot",
+				Mentions: mentions(bot, other),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "你好 @bot",
+			wantMentions: []string{bot, other},
+		},
+		{
+			name: "body starts with @ but first mention is not the bot",
+			input: Input{
+				Body:     "@bot 正文",
+				Mentions: mentions(other),
+				BotID:    bot,
+				Mode:     ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "@bot 正文",
+			wantMentions: []string{other},
+		},
+		{
+			name: "body starts with @ but there are no mentions",
+			input: Input{
+				Body:  "@bot 正文",
+				BotID: bot,
+				Mode:  ModeAmbient,
+			},
+			wantAwake:    true,
+			wantReason:   WakeAmbient,
+			wantBody:     "@bot 正文",
+			wantMentions: nil,
+		},
+		{
+			name: "owner mode does not wake a non-owner leading mention",
+			input: Input{
+				Body:     "@bot 正文",
+				Mentions: mentions(bot),
+				BotID:    bot,
+				Mode:     ModeOwner,
+			},
+			wantAwake:    false,
+			wantReason:   WakeNone,
+			wantBody:     "@bot 正文",
+			wantMentions: []string{bot},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Evaluate(tc.input)
+			if got.Awake != tc.wantAwake {
+				t.Fatalf("awake = %v, want %v", got.Awake, tc.wantAwake)
+			}
+			if got.Reason != tc.wantReason {
+				t.Fatalf("reason = %q, want %q", got.Reason, tc.wantReason)
+			}
+			if got.Body != tc.wantBody {
+				t.Fatalf("body = %q, want %q", got.Body, tc.wantBody)
+			}
+			if !equalMentionIDs(got.Mentions, tc.wantMentions) {
+				t.Fatalf("mentions = %#v, want ids %v", got.Mentions, tc.wantMentions)
+			}
+		})
+	}
+}
+
+func equalMentionIDs(got []channel.Actor, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for index := range want {
+		if got[index].ID != want[index] {
+			return false
+		}
+	}
+	return true
+}
+
 func TestMatchTrigger(t *testing.T) {
 	args, ok := MatchTrigger(" 签到 今天", "签到")
 	if !ok || args != "今天" {

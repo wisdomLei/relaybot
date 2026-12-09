@@ -63,6 +63,66 @@ func TestWakeTriggerAndDeliveryView(t *testing.T) {
 	}
 }
 
+func TestAmbientDeliveryKeepsLeadingMentionReason(t *testing.T) {
+	env := newTestEnv(t)
+	status := channelstatus.New()
+	status.SetAccount("wechat:default", channel.Account{ID: "wxid_bot", Name: "机器人"})
+	env.engine.SetChannelStatus(status)
+
+	if err := env.store.SetSetting(context.Background(),
+		"channel.wechat:default.mode", "ambient"); err != nil {
+		t.Fatal(err)
+	}
+
+	delivered := make(chan dispatch.Delivery, 2)
+	env.engine.SetPluginDispatcher(func(_ context.Context, delivery dispatch.Delivery) {
+		delivered <- delivery
+	})
+
+	mentionEvent := eventMessage("ambient-1", "  @机器人 随便聊 你好")
+	mentionEvent.Message.Mentions = []channel.Actor{
+		{ChannelID: "wechat:default", ID: "wxid_bot", Name: "机器人"},
+		{ChannelID: "wechat:default", ID: "wxid_other", Name: "其他人"},
+	}
+	if err := env.engine.SubmitEvent(mentionEvent); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case delivery := <-delivered:
+		if delivery.WakeReason != string(dispatch.WakeMention) {
+			t.Fatalf("wake reason = %q, want mention", delivery.WakeReason)
+		}
+		if delivery.Body != "随便聊 你好" {
+			t.Fatalf("body = %q, want stripped wake token", delivery.Body)
+		}
+		if len(delivery.Mentions) != 1 || delivery.Mentions[0].ID != "wechat:default/wxid_other" {
+			t.Fatalf("mentions = %+v, want only the remaining mention", delivery.Mentions)
+		}
+		if delivery.MessageID == 0 {
+			t.Fatal("delivery has no host message id")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ambient mention message was not delivered")
+	}
+
+	plainEvent := eventMessage("ambient-2", "随便聊聊")
+	if err := env.engine.SubmitEvent(plainEvent); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case delivery := <-delivered:
+		if delivery.WakeReason != string(dispatch.WakeAmbient) {
+			t.Fatalf("wake reason = %q, want ambient", delivery.WakeReason)
+		}
+		if delivery.Body != "随便聊聊" {
+			t.Fatalf("body = %q, want unchanged", delivery.Body)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ambient plain message was not delivered")
+	}
+}
+
 func TestPrivateChatOnlyOwnerWakes(t *testing.T) {
 	env := newTestEnv(t)
 	status := channelstatus.New()
