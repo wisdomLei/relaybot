@@ -32,7 +32,8 @@ func (s *fakeSender) ID() channel.ChannelID { return s.id }
 func (s *fakeSender) Capabilities() channel.Capabilities {
 	return channel.Capabilities{
 		Send: channel.SendCapabilities{
-			Text: channel.Capability{Support: channel.Supported},
+			Text:    channel.Capability{Support: channel.Supported},
+			Mention: channel.Capability{Support: channel.Supported},
 		},
 		Session: channel.SessionCapabilities{
 			RecallOwn: channel.Capability{Support: channel.Supported},

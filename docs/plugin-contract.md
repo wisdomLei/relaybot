@@ -303,6 +303,13 @@ blob，返回永久 blob ID。
 宿主不做额外业务限流；适配器可以按平台限制拒绝。适配器负责把 mentions、
 quote、media 归一化成平台格式。
 
+`mentions` 里的 id 必须是目标会话的已知成员：宿主按自己维护的会话成员名单
+（`room_members`，来自它见过的群消息发送者）校验，未发言过的成员可能不在名单里。
+不在名单里的 id 会被**丢弃**，消息照常发送、只去掉对应的 @，并写一条审计
+`message.send.mentions_dropped`；不会因为一个编造的 id 让整条回复失败。私聊没有群
+成员名单，`mentions` 一律忽略。插件的 `InvocationResult.reply` 与 `message.send`
+走同一套校验。
+
 发送是 at-most-once：失败时 `message.send` 返回错误（wire `code` 与可读
 `message`），宿主不落行、不排队、不补偿重发，重启后也不补发。重复可见性由
 插件自己负责——需要重试就在插件内重试，并依赖平台或适配器的幂等键。完整语义

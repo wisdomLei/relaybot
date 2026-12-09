@@ -491,6 +491,10 @@ func (r *Runtime) messageSend(ctx context.Context, pluginID, sendScope string, p
 		_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.send.cross_scope",
 			fmt.Sprintf("%s/%s", target.ChannelID, target.ID), "scope_all")
 	}
+	outbound.Mentions, err = r.filterMentions(ctx, pluginID, outbound.Target, outbound.Mentions)
+	if err != nil {
+		return nil, err
+	}
 	unscopeOutbound(outbound.Target.ChannelID, &outbound)
 	receipt, err := r.hub.Send(ctx, outbound.Target.ChannelID, outbound)
 	if err != nil {
@@ -499,6 +503,88 @@ func (r *Runtime) messageSend(ctx context.Context, pluginID, sendScope string, p
 	r.persistReceipt(ctx, target, outbound, receipt)
 	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.send", target.ID, "")
 	return json.Marshal(protocol.ReceiptToWire(receipt))
+}
+
+// filterMentions keeps only mention ids that belong to the target
+// conversation's known members. A model can name a member it invented; sending
+// that id would at best highlight nothing and at worst make the adapter reject
+// the whole reply. Unknown ids are dropped from the mentions list while the
+// message itself is still sent, and the dropped ids go to the audit log.
+//
+// Membership comes from the host's own roster (room_members), which is filled
+// from the group messages it has seen. That covers what phase 1 needs: the only
+// member a reply may name without a members API is somebody who just spoke. An
+// adapter-side roster (manage.listMembers) or conversation.members is phase 2.
+func (r *Runtime) filterMentions(ctx context.Context, pluginID string, target channel.Conversation, mentions []string) ([]string, error) {
+	if len(mentions) == 0 {
+		return mentions, nil
+	}
+	conversationID := scopedConversationID(target)
+	if conversationID == "" {
+		// No conversation to check against: there is no roster, so no mention
+		// can be verified. Drop them rather than forward an invented id.
+		r.auditDroppedMentions(ctx, pluginID, conversationID, mentions)
+		return nil, nil
+	}
+	members, err := r.store.ListRoomMembers(ctx, conversationID)
+	if err != nil {
+		return nil, fmt.Errorf("message.send: read conversation members: %w", err)
+	}
+	known := make(map[string]struct{}, len(members))
+	for _, member := range members {
+		known[member.ID] = struct{}{}
+	}
+	kept := make([]string, 0, len(mentions))
+	var dropped []string
+	for _, mention := range mentions {
+		id := strings.TrimSpace(mention)
+		if id == "" {
+			dropped = append(dropped, id)
+			continue
+		}
+		if _, ok := known[scopedMentionID(target.ChannelID, id)]; ok {
+			kept = append(kept, mention)
+			continue
+		}
+		dropped = append(dropped, id)
+	}
+	if len(dropped) > 0 {
+		r.auditDroppedMentions(ctx, pluginID, conversationID, dropped)
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	return kept, nil
+}
+
+func (r *Runtime) auditDroppedMentions(ctx context.Context, pluginID, conversationID string, dropped []string) {
+	detail := strings.Join(dropped, ",")
+	if len(detail) > 500 {
+		detail = detail[:500]
+	}
+	_ = r.store.AddAudit(ctx, "plugin:"+pluginID, "message.send.mentions_dropped", conversationID, detail)
+}
+
+// scopedConversationID returns the conversation identity the host stores, which
+// carries the channel prefix. A plugin with send scope "all" may pass the bare
+// adapter id, so add the prefix when it is missing.
+func scopedConversationID(target channel.Conversation) string {
+	id := strings.TrimSpace(target.ID)
+	channelID := string(target.ChannelID)
+	if id == "" || channelID == "" || strings.HasPrefix(id, channelID+"/") {
+		return id
+	}
+	return channelID + "/" + id
+}
+
+// scopedMentionID does the same for one mention id; mentions from a plugin are
+// normally already scoped, but the bare form must validate too.
+func scopedMentionID(channelID channel.ChannelID, id string) string {
+	prefix := string(channelID) + "/"
+	if channelID == "" || strings.HasPrefix(id, prefix) {
+		return id
+	}
+	return prefix + id
 }
 
 // messageRecall asks the adapter to withdraw one message the bot sent earlier.

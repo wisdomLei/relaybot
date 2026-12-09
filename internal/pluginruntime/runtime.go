@@ -562,6 +562,10 @@ func (r *Runtime) sendReply(ctx context.Context, delivery dispatch.Delivery, plu
 		outbound.Target.ChatType = delivery.Conversation.ChatType
 	}
 	target := outbound.Target
+	outbound.Mentions, err = r.filterMentions(ctx, pluginID, target, outbound.Mentions)
+	if err != nil {
+		return err
+	}
 	unscopeOutbound(delivery.ChannelID, &outbound)
 	receipt, err := r.hub.Send(ctx, delivery.ChannelID, outbound)
 	if err != nil {
