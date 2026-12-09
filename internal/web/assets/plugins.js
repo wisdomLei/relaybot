@@ -695,6 +695,39 @@
     }
   }
 
+  var SETTINGS_UNLOCK_MS = 9000;
+
+  // While a settings save is in flight the flat controls stay disabled so a
+  // second submit cannot post an already-copied value. save.js follows the 303
+  // inside fetch and never reloads the page, so nothing else would re-enable
+  // them: every path that ends the save has to unlock exactly the controls this
+  // script disabled. Only those carry the marker; a control the template
+  // rendered disabled keeps its state.
+  function lockSettingsFields(form) {
+    Array.prototype.forEach.call(
+      form.querySelectorAll("input[name^='field.'], select[name^='field.'], textarea[name^='field.']"),
+      function (control) {
+        if (control.disabled) {
+          return;
+        }
+        control.disabled = true;
+        control.setAttribute("data-settings-locked", "1");
+      }
+    );
+  }
+
+  function unlockSettingsFields(form) {
+    if (!form) {
+      return;
+    }
+    Array.prototype.forEach.call(form.querySelectorAll("[data-settings-locked]"), function (control) {
+      control.removeAttribute("data-settings-locked");
+      control.disabled = false;
+    });
+    window.clearTimeout(form._settingsUnlockTimer);
+    form._settingsUnlockTimer = 0;
+  }
+
   Array.prototype.forEach.call(document.querySelectorAll("[data-complex]"), initField);
 
   Array.prototype.forEach.call(document.querySelectorAll("[data-settings-form]"), function (form) {
@@ -702,6 +735,18 @@
     if (!hidden) {
       return;
     }
+    // The save ended: save.js reports it on the document (the same event
+    // settle.js uses, and it carries the form). A request that never completes
+    // dispatches nothing, so the submit sets a timer as well; pageshow covers a
+    // document restored from the bfcache with the controls still locked.
+    document.addEventListener("relaybot:save", function (event) {
+      if (event.detail && event.detail.form === form) {
+        unlockSettingsFields(form);
+      }
+    });
+    window.addEventListener("pageshow", function () {
+      unlockSettingsFields(form);
+    });
     form.addEventListener("submit", function (event) {
       var document_ = documentFor(form);
       if (document_ === null || !flatValues(form, document_)) {
@@ -714,13 +759,14 @@
       hidden.value = JSON.stringify(document_);
       // The flat inputs already travelled inside the JSON document. Disabling
       // them keeps one value per field and stops a secret from being posted
-      // twice; the host reads `settings` first anyway.
-      Array.prototype.forEach.call(
-        form.querySelectorAll("input[name^='field.'], select[name^='field.'], textarea[name^='field.']"),
-        function (control) {
-          control.disabled = true;
-        }
-      );
+      // twice; the host reads `settings` first anyway. The marker is what lets
+      // the save's end re-enable them without touching controls the template
+      // disabled on purpose.
+      lockSettingsFields(form);
+      window.clearTimeout(form._settingsUnlockTimer);
+      form._settingsUnlockTimer = window.setTimeout(function () {
+        unlockSettingsFields(form);
+      }, SETTINGS_UNLOCK_MS);
     });
   });
 })();
