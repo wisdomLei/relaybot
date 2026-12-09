@@ -176,7 +176,11 @@ func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, 
 }
 
 type historyMessage struct {
-	MessageID        int64                `json:"messageId"`
+	MessageID int64 `json:"messageId"`
+	// ExternalID is the platform-side message id (for example a WeChat msgid).
+	// MessageID is still the host row id; the two are not interchangeable. Rows
+	// the host has no platform identity for omit the field.
+	ExternalID       string               `json:"externalId,omitempty"`
 	ChannelID        string               `json:"channelId"`
 	ConversationID   string               `json:"conversationId"`
 	ConversationName string               `json:"conversationName,omitempty"`
@@ -200,6 +204,7 @@ type historyMessage struct {
 func toHistoryMessage(message domain.Message) historyMessage {
 	item := historyMessage{
 		MessageID:        message.ID,
+		ExternalID:       message.ExternalID,
 		ChannelID:        message.ChannelID,
 		ConversationID:   message.ConversationID,
 		ConversationName: message.ConversationName,
@@ -307,6 +312,11 @@ type blobInfo struct {
 	// only issued for message-scoped reads the plugin was authorized for.
 	DownloadURL string    `json:"downloadUrl,omitempty"`
 	ExpiresAt   time.Time `json:"expiresAt,omitempty"`
+	// Origin marks where a media.read by (channelId, messageId) found the blob:
+	// "message" for the message's own SegmentsJSON, "quote" for its QuoteJSON
+	// (including quote media backfilled via MessageByExternalID). A bare blobId
+	// read and media.put do not set it.
+	Origin string `json:"origin,omitempty"`
 }
 
 func blobInfoFrom(blob channel.Blob) blobInfo {
@@ -379,7 +389,7 @@ func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession
 	}
 	seen := make(map[string]bool)
 	result := make([]blobInfo, 0, len(segments))
-	appendBlob := func(segment channel.Segment) {
+	appendBlob := func(segment channel.Segment, origin string) {
 		if segment.Media == nil || segment.Media.Source != channel.MediaSourceBlob || segment.Media.BlobID == "" {
 			return
 		}
@@ -393,13 +403,14 @@ func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession
 		}
 		info := blobInfoFrom(blob)
 		info.Encoding = string(segment.Media.Encoding)
+		info.Origin = origin
 		// Sign with the conversation this read was authorized against, never the
 		// quote's external Ref.ChannelID.
 		info.DownloadURL = r.signedDownloadURL(session, blob.ID, message.ConversationID)
 		result = append(result, info)
 	}
 	for _, segment := range segments {
-		appendBlob(segment)
+		appendBlob(segment, "message")
 	}
 	// A quoted message's media lives in QuoteJSON, not SegmentsJSON. Sign those
 	// blobs too under the same message/conversation authorization, deduplicating
@@ -421,8 +432,11 @@ func (r *Runtime) mediaRead(ctx context.Context, session extserver.PluginSession
 			if resolveErr != nil {
 				segments = quote.Segments
 			}
+			// The message's own segments are walked first, so a blob present in
+			// both the body and the quote appears once and is marked "message":
+			// the body takes precedence.
 			for _, segment := range segments {
-				appendBlob(segment)
+				appendBlob(segment, "quote")
 			}
 		}
 	}

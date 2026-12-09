@@ -262,6 +262,9 @@ v1 只提供上表服务；未列出的能力不属于 v1。
 （`ref` / `sender` / `segments` / `text`）。`mentions` 的 ID 和 `quote` 内的
 ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字节。
 
+每条消息还带 `externalId`：平台侧消息 id（例如微信 msgid）。`messageId` 仍是
+宿主行 id，两者不能混用；宿主没有平台 id 时省略该字段。
+
 `history.get` 的消息不存在时返回 `not_found`。
 
 被平台撤回的消息不会删除正文，返回里增加：
@@ -280,6 +283,10 @@ ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字�
 请求该 URL 取字节；缺少签名、签名不符或已过期时宿主返回 403。仅按 `blobId`
 读取时只返回元数据，不返回 `downloadUrl`。`media.put` 接收插件已上传的暂存
 blob，返回永久 blob ID。
+
+`blobs[]` 的 `origin` 标明来源：`message` 表示消息正文的媒体，`quote` 表示
+引用（含按引用回填）的媒体。正文与引用重复同一 blob 时只出现一次，并按正文
+记为 `message`。裸 `blobId` 查询和 `media.put` 不返回 `origin`。
 
 当前消息的媒体只给占位符；引用消息的媒体合计不超过 4 MiB（v1 固定，不可配置）
 时内联，超过时只给 blob 引用。

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ type mediaReadResponse struct {
 		MIME        string `json:"mime"`
 		Encoding    string `json:"encoding"`
 		DownloadURL string `json:"downloadUrl"`
+		Origin      string `json:"origin"`
 	} `json:"blobs"`
 }
 
@@ -41,6 +43,7 @@ type mediaFixture struct {
 	http    *httptest.Server
 	client  *extension.Client
 	session *extension.Session
+	runtime *Runtime
 }
 
 // newMediaFixture wires the real plugin session, capability store, blob store
@@ -114,7 +117,7 @@ func newMediaFixture(t *testing.T) *mediaFixture {
 	if err := st.SetPluginCapability(context.Background(), "historian", "media.read", true); err != nil {
 		t.Fatal(err)
 	}
-	return &mediaFixture{store: st, blobs: blobs, signer: signer, http: httpServer, client: client, session: session}
+	return &mediaFixture{store: st, blobs: blobs, signer: signer, http: httpServer, client: client, session: session, runtime: runtime}
 }
 
 func (f *mediaFixture) saveVoice(t *testing.T, conversationID, blobID string, size int) int64 {
@@ -178,6 +181,9 @@ func TestMediaReadIssuesSignedDownloadForAuthorizedMessage(t *testing.T) {
 	if result.Blobs[0].Encoding != channel.EncodingSilk {
 		t.Fatalf("encoding = %q", result.Blobs[0].Encoding)
 	}
+	if result.Blobs[0].Origin != "message" {
+		t.Fatalf("origin = %q, want message", result.Blobs[0].Origin)
+	}
 	downloadURL := result.Blobs[0].DownloadURL
 	if downloadURL == "" {
 		t.Fatal("media.read returned no downloadUrl")
@@ -210,6 +216,9 @@ func TestMediaReadIssuesSignedDownloadForAuthorizedMessage(t *testing.T) {
 	payload, err = f.session.CallHost(ctx, "media.read", map[string]any{"blobId": blob.ID})
 	if err != nil {
 		t.Fatalf("media.read by blob id: %v", err)
+	}
+	if strings.Contains(string(payload), `"origin"`) {
+		t.Fatalf("bare blobId read must not report origin: %s", payload)
 	}
 	result = mediaReadResponse{}
 	if err := json.Unmarshal(payload, &result); err != nil {
@@ -249,28 +258,26 @@ func TestMediaReadIssuesSignedDownloadForQuoteBlob(t *testing.T) {
 	if len(result.Blobs) != 2 {
 		t.Fatalf("blobs = %+v, want own + quote", result.Blobs)
 	}
-	var quoteEntry *struct {
-		BlobID      string `json:"blobId"`
-		MIME        string `json:"mime"`
-		Encoding    string `json:"encoding"`
-		DownloadURL string `json:"downloadUrl"`
-	}
+	quoteEntry := -1
 	for i := range result.Blobs {
 		if result.Blobs[i].BlobID == quoteBlob.ID {
-			quoteEntry = &result.Blobs[i]
+			quoteEntry = i
 		}
 	}
-	if quoteEntry == nil {
+	if quoteEntry < 0 {
 		t.Fatalf("quote blob %q missing from blobs = %+v", quoteBlob.ID, result.Blobs)
 	}
-	if quoteEntry.Encoding != channel.EncodingSilk {
-		t.Fatalf("quote encoding = %q", quoteEntry.Encoding)
+	if result.Blobs[quoteEntry].Encoding != channel.EncodingSilk {
+		t.Fatalf("quote encoding = %q", result.Blobs[quoteEntry].Encoding)
 	}
-	if quoteEntry.DownloadURL == "" {
+	if result.Blobs[quoteEntry].Origin != "quote" {
+		t.Fatalf("quote origin = %q, want quote", result.Blobs[quoteEntry].Origin)
+	}
+	if result.Blobs[quoteEntry].DownloadURL == "" {
 		t.Fatal("quote blob has no downloadUrl")
 	}
 
-	request, err := http.NewRequest(http.MethodGet, f.http.URL+quoteEntry.DownloadURL, nil)
+	request, err := http.NewRequest(http.MethodGet, f.http.URL+result.Blobs[quoteEntry].DownloadURL, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,6 +314,95 @@ func TestMediaReadDeduplicatesQuoteBlobWithOwnSegment(t *testing.T) {
 	}
 	if len(result.Blobs) != 1 || result.Blobs[0].BlobID != blob.ID {
 		t.Fatalf("blobs = %+v, want one deduplicated entry", result.Blobs)
+	}
+	// The body is walked before the quote, so the body's origin wins.
+	if result.Blobs[0].Origin != "message" {
+		t.Fatalf("deduplicated origin = %q, want message", result.Blobs[0].Origin)
+	}
+}
+
+// A message with its own image and a quoted image from a different blob yields
+// two entries, each marked with where it was found.
+func TestMediaReadReportsOriginForBodyAndQuote(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	bodyBlob, err := f.blobs.Put(ctx, []byte("body-image"), channel.BlobMeta{MIME: "image/png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoteBlob, err := f.blobs.Put(ctx, []byte("quote-image"), channel.BlobMeta{MIME: "image/jpeg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodySegments, err := json.Marshal([]channel.Segment{{
+		Type:  channel.SegmentImage,
+		Media: &channel.Media{Source: channel.MediaSourceBlob, BlobID: bodyBlob.ID},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quoteJSON, err := json.Marshal(channel.Quote{
+		Ref:    channel.MessageRef{ChannelID: "wechat:default", ID: "wechat:default/ext-origin"},
+		Sender: channel.Actor{ChannelID: "wechat:default", ID: "wxid_quote"},
+		Segments: []channel.Segment{{
+			Type:  channel.SegmentImage,
+			Media: &channel.Media{Source: channel.MediaSourceBlob, BlobID: quoteBlob.ID},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	messageID, inserted, err := f.store.SaveMessage(ctx, domain.Message{
+		ChannelID:      "wechat:default",
+		ExternalID:     "m-origin",
+		ConversationID: "conv-a",
+		SegmentsJSON:   string(bodySegments),
+		QuoteJSON:      string(quoteJSON),
+		Timestamp:      time.Now(),
+	})
+	if err != nil || !inserted {
+		t.Fatalf("save message: inserted=%v err=%v", inserted, err)
+	}
+
+	payload, err := f.session.CallHost(ctx, "media.read", map[string]any{
+		"channelId": "wechat:default", "messageId": messageID,
+	})
+	if err != nil {
+		t.Fatalf("media.read: %v", err)
+	}
+	var result mediaReadResponse
+	if err := json.Unmarshal(payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Blobs) != 2 {
+		t.Fatalf("blobs = %+v, want body and quote", result.Blobs)
+	}
+	origins := map[string]string{}
+	for _, entry := range result.Blobs {
+		origins[entry.BlobID] = entry.Origin
+	}
+	if origins[bodyBlob.ID] != "message" {
+		t.Fatalf("body origin = %q, want message", origins[bodyBlob.ID])
+	}
+	if origins[quoteBlob.ID] != "quote" {
+		t.Fatalf("quote origin = %q, want quote", origins[quoteBlob.ID])
+	}
+}
+
+// media.put returns plain blob metadata and must not grow an origin key.
+func TestMediaPutOmitsOrigin(t *testing.T) {
+	f := newMediaFixture(t)
+	ctx := context.Background()
+	blob, err := f.blobs.Put(ctx, []byte("staged"), channel.BlobMeta{MIME: "image/png", TTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := f.runtime.mediaPut(ctx, json.RawMessage(`{"blobId":"`+blob.ID+`"}`))
+	if err != nil {
+		t.Fatalf("media.put: %v", err)
+	}
+	if strings.Contains(string(payload), `"origin"`) {
+		t.Fatalf("media.put must not report origin: %s", payload)
 	}
 }
 
@@ -433,6 +529,9 @@ func TestMediaReadBackfillsQuoteMediaFromStoredOriginal(t *testing.T) {
 	}
 	if len(result.Blobs) != 1 || result.Blobs[0].BlobID != blob.ID {
 		t.Fatalf("blobs = %+v, want the backfilled quote blob", result.Blobs)
+	}
+	if result.Blobs[0].Origin != "quote" {
+		t.Fatalf("backfilled quote origin = %q, want quote", result.Blobs[0].Origin)
 	}
 	downloadURL := result.Blobs[0].DownloadURL
 	if downloadURL == "" {
