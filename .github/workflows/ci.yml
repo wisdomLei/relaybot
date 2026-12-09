@@ -71,12 +71,17 @@ jobs:
 
       # Release builds use -H windowsgui. Prove a GUI-subsystem binary still
       # writes redirected stdout, which `relaybot ctl` and `limits` rely on.
+      # 不能用 `>` 或 `$out = & exe`：PowerShell 不等待 GUI 子系统进程，会把
+      # 转发输出的管道提前关掉（表现为空文件加 write ... The pipe is being
+      # closed）。Start-Process 把 stdout 直接接到文件句柄，才测得到真实输出。
       - name: GUI output smoke test
         if: runner.os == 'Windows'
         run: |
           go build -ldflags "-H windowsgui" -o relaybot-gui.exe ./cmd/relaybot
-          ./relaybot-gui.exe limits --json > limits.json
+          $proc = Start-Process -FilePath ./relaybot-gui.exe -ArgumentList 'limits','--json' -NoNewWindow -Wait -PassThru -RedirectStandardOutput limits.json -RedirectStandardError limits.err
+          if ($proc.ExitCode -ne 0) { Get-Content limits.err; throw "gui exe exited with $($proc.ExitCode)" }
           if ((Get-Item limits.json).Length -lt 100) { throw "gui exe produced no redirected output" }
+          $null = Get-Content limits.json -Raw | ConvertFrom-Json
 
   smoke-host:
     name: smoke host

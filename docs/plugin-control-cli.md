@@ -24,6 +24,28 @@ Linux 发行包或源码构建：
 前提：宿主（host）正在运行。CLI 从数据目录读取 `runtime.json` 得到实际监听地址，
 再读取令牌文件完成鉴权。没有 `runtime.json` 表示宿主未运行。
 
+### Windows 下把输出重定向到文件
+
+Windows 发行 exe 是 GUI 子系统程序（构建时 `-H windowsgui`），双击不会弹出控制台。
+交互式运行时 CLI 会附着到父控制台（`AttachConsole`），输出照常显示；但 PowerShell
+不等待 GUI 子系统进程，下面两种写法会拿到空文件，且不报错：
+
+```powershell
+.\RelayBot.exe ctl --json plugin list > out.json   # 不要这样写
+$out = & .\RelayBot.exe ctl --json plugin list     # 也不要用变量捕获
+```
+
+需要把输出写入文件时，用 `cmd /c`（子进程直接持有文件句柄）或 `Start-Process`：
+
+```powershell
+cmd /c "RelayBot.exe ctl --json plugin list > out.json"
+
+Start-Process .\RelayBot.exe -ArgumentList 'ctl','--json','plugin','list' -NoNewWindow -Wait -RedirectStandardOutput out.json
+```
+
+管道给下一个命令不受影响，例如 `.\RelayBot.exe ctl plugin logs demo | Set-Content demo.log`。
+Linux/macOS 发行包没有这个限制，`>` 与 `$()` 均可用。
+
 ## 命令
 
 | 命令 | 说明 |
