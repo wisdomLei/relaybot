@@ -173,7 +173,7 @@ func (s *Store) DeletePluginState(ctx context.Context, pluginID string) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, table := range []string{
 		"plugin_access_scopes", "plugin_access", "plugin_capabilities", "plugin_config",
-		"plugin_installations",
+		"plugin_pages", "plugin_installations",
 	} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+quoteIdentifier(table)+` WHERE plugin_id=?`, pluginID); err != nil {
 			return err

@@ -250,6 +250,22 @@ CREATE TABLE IF NOT EXISTS plugin_config (
 	updated_at TEXT NOT NULL
 );
 
+-- Pages a plugin serves itself. The host only links to them. available flips to
+-- 0 when the plugin stops or disconnects so the card can grey the links; the
+-- title and url stay for display until the plugin registers again or uninstalls.
+CREATE TABLE IF NOT EXISTS plugin_pages (
+	plugin_id  TEXT NOT NULL,
+	page_id    TEXT NOT NULL,
+	version    TEXT NOT NULL,
+	title      TEXT NOT NULL DEFAULT '',
+	icon       TEXT NOT NULL DEFAULT '',
+	url        TEXT NOT NULL DEFAULT '',
+	available  INTEGER NOT NULL DEFAULT 1,
+	updated_at TEXT NOT NULL,
+	PRIMARY KEY (plugin_id, page_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plugin_pages_plugin ON plugin_pages(plugin_id);
+
 CREATE TABLE IF NOT EXISTS plugin_installations (
 	plugin_id TEXT PRIMARY KEY,
 	version TEXT NOT NULL,

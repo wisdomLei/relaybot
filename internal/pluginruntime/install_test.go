@@ -178,6 +178,20 @@ func TestAcceptPluginStartReconcilesInstalledManifest(t *testing.T) {
 		t.Fatalf("set order produced a mismatch: %s", mismatch)
 	}
 
+	// pages: nil and an explicit empty list are the same declaration, but a
+	// page that exists on only one side is a real difference.
+	withPagesA := approved
+	withPagesA.Pages = nil
+	withPagesB := approved
+	withPagesB.Pages = []protocol.PageDescriptor{}
+	if mismatch := manifestMismatch(withPagesA, withPagesB); mismatch != "" {
+		t.Fatalf("nil and empty pages produced a mismatch: %s", mismatch)
+	}
+	withPagesB.Pages = []protocol.PageDescriptor{{ID: "board", Title: "看板"}}
+	if mismatch := manifestMismatch(withPagesA, withPagesB); mismatch == "" {
+		t.Fatal("a pages difference was not reported")
+	}
+
 	for name, change := range map[string]func(*protocol.Manifest){
 		"version":     func(m *protocol.Manifest) { m.Version = "1.3.0" },
 		"permissions": func(m *protocol.Manifest) { m.Permissions = []string{"channels.list", "message.send"} },

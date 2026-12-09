@@ -19,8 +19,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
-	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/blobsign"
 	"github.com/wisdomLei/relaybot/internal/channelhub"
 	"github.com/wisdomLei/relaybot/internal/channelstatus"
@@ -31,6 +29,8 @@ import (
 	"github.com/wisdomLei/relaybot/internal/jsonschema"
 	"github.com/wisdomLei/relaybot/internal/pluginrunner"
 	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // MediaStore is the subset of the host blob store the runtime needs. The
@@ -60,6 +60,11 @@ type Runtime struct {
 	sessions map[string]extserver.PluginSession
 	tools    map[string]map[string]protocol.ToolDescriptor
 	since    map[string]time.Time
+
+	// pageUpdates rate-limits pages.update per plugin (30/hour). It is process
+	// memory: a restart starts with an empty window.
+	limitMu     sync.Mutex
+	pageUpdates map[string][]time.Time
 
 	now        func() time.Time
 	deliverTTL time.Duration
@@ -101,6 +106,7 @@ func New(st *store.Store, table *dispatch.Table, hub *channelhub.Hub,
 		sessions:     make(map[string]extserver.PluginSession),
 		tools:        make(map[string]map[string]protocol.ToolDescriptor),
 		since:        make(map[string]time.Time),
+		pageUpdates:  make(map[string][]time.Time),
 		now:          time.Now,
 		deliverTTL:   hostlimits.HostDeliveryTTLMs * time.Millisecond,
 		shutdownWait: pluginShutdownWait,
@@ -153,6 +159,12 @@ func (r *Runtime) PluginRegistered(session extserver.PluginSession) {
 		// become pending, dropped ones disappear, decisions survive.
 		if err := r.store.SyncPluginCapabilities(accessCtx, id, manifest.Permissions); err != nil {
 			r.logger.Warn("sync plugin capabilities", "plugin", id, "error", err)
+		}
+		// Registration replaces the page table as a whole. A plugin that stops
+		// declaring pages therefore clears the old rows instead of leaving
+		// clickable links behind.
+		if err := r.store.ReplacePluginPages(accessCtx, id, manifest.Version, manifest.Pages); err != nil {
+			r.logger.Warn("store plugin pages", "plugin", id, "error", err)
 		}
 		cancel()
 	}
@@ -255,6 +267,13 @@ func (r *Runtime) PluginRemoved(session extserver.PluginSession) {
 	delete(r.since, id)
 	r.mu.Unlock()
 	r.table.Unregister(id)
+	if r.store != nil {
+		// Keep the title and url for the greyed-out card; only availability
+		// changes. Re-registration writes available=1 again.
+		if err := r.store.SetPluginPagesAvailable(context.Background(), id, false); err != nil {
+			r.logger.Warn("mark plugin pages unavailable", "plugin", id, "error", err)
+		}
+	}
 	r.logger.Info("plugin offline", "plugin", id)
 }
 

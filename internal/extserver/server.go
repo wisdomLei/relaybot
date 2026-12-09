@@ -7,6 +7,7 @@
 package extserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -24,10 +25,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
-	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/blobsign"
 	"github.com/wisdomLei/relaybot/internal/channelhub"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 const (
@@ -102,6 +103,18 @@ type Config struct {
 	// Calls implements the host services whitelist. It runs outside the server
 	// lock. A nil handler makes /calls answer 503.
 	Calls func(ctx context.Context, session PluginSession, capability string, payload json.RawMessage) (json.RawMessage, error)
+
+	// Pages stores a plugin's replaced page table. It runs outside the server
+	// lock and returns the accepted list. A nil handler makes /pages answer 503.
+	Pages func(ctx context.Context, session PluginSession, pages []protocol.PageDescriptor) ([]protocol.PageDescriptor, error)
+
+	// SelfPageAddresses are the host's own listeners (host:port). A plugin page
+	// that addresses one of them is rejected: the panel is not a plugin page.
+	SelfPageAddresses []string
+
+	// PagesDisabled rolls pages v1 back: the feature is not advertised, manifest
+	// pages are refused and /pages answers 404.
+	PagesDisabled bool
 }
 
 type Server struct {
@@ -192,6 +205,9 @@ func (s *Server) routes() *http.ServeMux {
 	mux.HandleFunc("POST /v1/sessions/{id}/results", s.handleResult)
 	mux.HandleFunc("POST /v1/sessions/{id}/events", s.handleEvents)
 	mux.HandleFunc("POST /v1/sessions/{id}/calls", s.handleCall)
+	// Pages updates are a plain HTTP endpoint, not an SSE frame: the plugin
+	// posts its complete list and gets an accepted list or a rejection back.
+	mux.HandleFunc("POST /v1/pages", s.handlePagesUpdate)
 	mux.HandleFunc("POST /v1/sessions/{id}/heartbeat", s.handleHeartbeat)
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.handleUnregister)
 	mux.HandleFunc("POST /v1/sessions/{id}/blobs", s.handleUploadBlob)
@@ -223,6 +239,10 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		writeError(writer, http.StatusBadRequest, "manifest is not valid JSON: "+err.Error())
 		return
 	}
+	if err := validateRawPageFields(body); err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := manifest.Validate(); err != nil {
 		if strings.Contains(err.Error(), "unsupported protocol") {
 			writer.Header().Set("Content-Type", "application/json")
@@ -235,6 +255,20 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		}
 		writeError(writer, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	if manifest.Kind == protocol.KindPlugin {
+		if s.cfg.PagesDisabled && len(manifest.Pages) > 0 {
+			writeError(writer, http.StatusBadRequest, "pages are not enabled on this host")
+			return
+		}
+		for _, page := range manifest.Pages {
+			if page.URL != "" && protocol.PageURLTargetsHost(page.URL, s.cfg.SelfPageAddresses) {
+				writeError(writer, http.StatusBadRequest,
+					"plugin page "+page.ID+" addresses the host panel")
+				return
+			}
+		}
 	}
 
 	token, hasToken := bearerToken(request)
@@ -270,6 +304,9 @@ func (s *Server) handleRegister(writer http.ResponseWriter, request *http.Reques
 		Token:            session.token,
 		HeartbeatSeconds: int(s.cfg.Heartbeat / time.Second),
 		Limits:           s.Limits(),
+	}
+	if manifest.Kind == protocol.KindPlugin && !s.cfg.PagesDisabled {
+		response.Features = []string{protocol.FeaturePagesV1}
 	}
 	if !bootstrap {
 		s.consumeStartToken(token)
@@ -473,6 +510,119 @@ func (s *Server) handleCall(writer http.ResponseWriter, request *http.Request) {
 		payload = json.RawMessage(`{}`)
 	}
 	_ = json.NewEncoder(writer).Encode(protocol.CallResponse{OK: true, Payload: payload})
+}
+
+// handlePagesUpdate replaces a plugin's whole page table through POST /v1/pages.
+// The session bearer token identifies the plugin, the body is {"pages":[...]},
+// validation is all-or-nothing and the 200 answer carries the accepted list.
+func (s *Server) handlePagesUpdate(writer http.ResponseWriter, request *http.Request) {
+	session, ok := s.sessionFromToken(writer, request)
+	if !ok {
+		return
+	}
+	if s.cfg.PagesDisabled {
+		http.NotFound(writer, request)
+		return
+	}
+	if session.manifest.Kind != protocol.KindPlugin {
+		writeError(writer, http.StatusForbidden, "only plugin sessions may update pages")
+		return
+	}
+	if s.cfg.Pages == nil {
+		writeError(writer, http.StatusServiceUnavailable, "plugin pages are not ready")
+		return
+	}
+	body, err := readLimited(request.Body, registerBodyLimit)
+	if err != nil {
+		writeError(writer, http.StatusBadRequest, err.Error())
+		return
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var update protocol.PagesUpdate
+	if err := decoder.Decode(&update); err != nil {
+		writeError(writer, http.StatusBadRequest, "pages body is not valid JSON: "+err.Error())
+		return
+	}
+	rejected := protocol.ValidatePagesDetailed(update.Pages)
+	for index, page := range update.Pages {
+		if page.URL != "" && protocol.PageURLTargetsHost(page.URL, s.cfg.SelfPageAddresses) {
+			rejected = append(rejected, protocol.PageRejection{
+				Index: index, ID: page.ID, Reason: "page url addresses the host panel",
+			})
+		}
+	}
+	if len(rejected) > 0 {
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(writer).Encode(protocol.PagesUpdateError{
+			Error: protocol.PagesUpdateErrorCode, Rejected: rejected,
+		})
+		return
+	}
+	accepted, err := s.cfg.Pages(request.Context(), session, update.Pages)
+	if err != nil {
+		status := http.StatusBadRequest
+		switch {
+		case errors.Is(err, channel.ErrRateLimited):
+			status = http.StatusTooManyRequests
+			writer.Header().Set("Retry-After", "60")
+		case errors.Is(err, channel.ErrPermission):
+			status = http.StatusForbidden
+		case errors.Is(err, channel.ErrUnavailable):
+			status = http.StatusServiceUnavailable
+		}
+		writeError(writer, status, err.Error())
+		return
+	}
+	if accepted == nil {
+		accepted = []protocol.PageDescriptor{}
+	}
+	writer.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(writer).Encode(protocol.PagesUpdateResponse{Pages: accepted})
+}
+
+// sessionFromToken authenticates a session by its bearer token alone. POST
+// /v1/pages has no session id in the path; the token is the identity.
+func (s *Server) sessionFromToken(writer http.ResponseWriter, request *http.Request) (*Session, bool) {
+	token, ok := bearerToken(request)
+	if !ok {
+		writeError(writer, http.StatusUnauthorized, "missing session token")
+		return nil, false
+	}
+	s.mu.Lock()
+	var found *Session
+	for _, session := range s.sessions {
+		if session.tokenMatches(token) {
+			found = session
+			break
+		}
+	}
+	s.mu.Unlock()
+	if found == nil {
+		writeError(writer, http.StatusUnauthorized, "invalid session")
+		return nil, false
+	}
+	return found, true
+}
+
+// validateRawPageFields rejects page objects with unknown members before the
+// manifest is accepted. Only pages are strict; an old manifest with fields this
+// host does not know keeps registering exactly as before.
+func validateRawPageFields(body []byte) error {
+	var holder struct {
+		Pages json.RawMessage `json:"pages"`
+	}
+	if len(body) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(body, &holder); err != nil {
+		return nil // The manifest decode reports the real syntax error.
+	}
+	if len(holder.Pages) == 0 {
+		return nil
+	}
+	return protocol.ValidatePageFields(holder.Pages)
 }
 
 func (s *Server) handleHeartbeat(writer http.ResponseWriter, request *http.Request) {

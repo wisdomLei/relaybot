@@ -20,12 +20,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
 	"github.com/wisdomLei/relaybot/internal/channelstatus"
 	"github.com/wisdomLei/relaybot/internal/config"
 	"github.com/wisdomLei/relaybot/internal/domain"
 	"github.com/wisdomLei/relaybot/internal/security"
 	"github.com/wisdomLei/relaybot/internal/store"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 //go:embed templates/*.html
@@ -224,6 +224,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /plugins/{pluginId}/restart", s.auth(s.handlePluginRestart))
 	mux.HandleFunc("POST /plugins/{pluginId}/autostart", s.auth(s.handlePluginAutostart))
 	mux.HandleFunc("GET /plugins/{pluginId}/logs", s.auth(s.handlePluginLogs))
+	mux.HandleFunc("GET /plugins/{pluginId}/p/{pageId}", s.auth(s.handlePluginPageOpen))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes", s.auth(s.handlePluginAccessAdd))
 	mux.HandleFunc("POST /plugins/{pluginId}/access/scopes/delete", s.auth(s.handlePluginAccessDelete))
 	mux.HandleFunc("POST /plugins/capabilities/approve", s.auth(s.handlePluginCapabilitiesApprove))
@@ -575,8 +576,8 @@ func (s *Server) baseData(r *http.Request, session store.AdminSession, title str
 		Message: r.URL.Query().Get("msg"), Error: r.URL.Query().Get("err"),
 		Version: panelVersion, AdapterPages: s.adapterPageViews(),
 		PendingCapabilityGroups: s.pendingCapabilityGroups(r.Context(), s.pluginViews()),
-		LogSources:               sources,
-		LogSource:                requested,
+		LogSources:              sources,
+		LogSource:               requested,
 	}
 }
 

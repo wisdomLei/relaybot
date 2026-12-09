@@ -23,6 +23,9 @@ type PluginInstallView struct {
 	Running     bool      `json:"running"`
 	PID         int       `json:"pid,omitempty"`
 	InstalledAt time.Time `json:"installedAt"`
+	// Pages are the last stored page table. An offline install shows them
+	// greyed out, never as clickable links.
+	Pages []PluginPageView `json:"pages,omitempty"`
 
 	// Entry, ExecutableHash and PackageHash are not part of the panel's JSON
 	// contract. They back the local control API (web/ctl.go), which builds its

@@ -92,6 +92,11 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	// finished ones are ready immediately; an upgraded database backfills in the
 	// background while queries keep using the LIKE fallback.
 	st.StartFTSBackfill(ctx)
+	// Page links survive a restart for display, but no plugin has registered in
+	// this process yet, so every stored page starts unavailable.
+	if err := st.MarkAllPluginPagesUnavailable(ctx); err != nil {
+		logger.Warn("mark plugin pages unavailable at startup", "error", err)
+	}
 
 	// The host binds the panel listener itself so it knows the actual address
 	// (particularly in "auto" mode) and can publish it in runtime.json.
@@ -172,6 +177,8 @@ func RunHost(parent context.Context, cfg config.Config) error {
 		OnPlugin:          plugins.PluginRegistered,
 		OnPluginRemoved:   plugins.PluginRemoved,
 		Calls:             plugins.Call,
+		Pages:             plugins.UpdatePages,
+		SelfPageAddresses: selfPageAddresses(cfg, listenAddr),
 	})
 	if err != nil {
 		return err
@@ -404,6 +411,19 @@ func extensionServices(services []protocol.ServiceDescriptor) []web.ServiceView 
 		views = append(views, web.ServiceView{Name: name, URL: service.URL})
 	}
 	return views
+}
+
+// selfPageAddresses lists the host's own listeners so a plugin cannot register
+// a "page" that is really the admin panel.
+func selfPageAddresses(cfg config.Config, listenAddr string) []string {
+	addresses := []string{listenAddr}
+	if !cfg.UsesAutoListen() {
+		addresses = append(addresses, cfg.ListenAddr)
+	}
+	if cfg.PublicBaseURL != "" {
+		addresses = append(addresses, cfg.PublicBaseURL)
+	}
+	return addresses
 }
 
 // extensionEventSink forwards validated extension events into the engine. The

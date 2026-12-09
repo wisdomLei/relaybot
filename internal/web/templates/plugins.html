@@ -434,6 +434,30 @@
       {{end}}{{end}}
       </div>
 
+      {{if .Pages}}
+      <div class="block">
+        <div class="block-head">
+          <h3>页面</h3>
+          <span class="cap">插件自建的本机页面</span>
+        </div>
+        <div class="plugin-pages">
+          {{range .Pages}}
+          <div class="plugin-page{{if not .Available}} unavailable{{end}}">
+            <svg class="plugin-page-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg>
+            <span class="plugin-page-title">{{.Title}}</span>
+            <span class="plugin-page-url mono">{{if .URL}}{{.URL}}{{else}}（暂未提供地址）{{end}}</span>
+            {{if .Available}}
+            <a class="btn sm ghost" href="/plugins/{{$plugin}}/p/{{.ID}}" target="_blank" rel="noopener noreferrer">打开</a>
+            {{else}}
+            <span class="badge muted">不可用</span>
+            {{end}}
+          </div>
+          {{end}}
+        </div>
+        <p class="hint">宿主只做跳转，不嵌入、不代理。页面由插件自己提供和鉴权。</p>
+      </div>
+      {{end}}
+
       {{if .Services}}
       <div class="block">
         <div class="block-head"><h3>服务页面</h3></div>
@@ -592,6 +616,24 @@
         </form>
         <a class="btn sm ghost" href="/logs?source=plugin:{{$plugin}}" data-log-open-source="plugin:{{$plugin}}">查看日志</a>
       </div>
+      {{if .Pages}}
+      <div class="block">
+        <div class="block-head">
+          <h3>页面</h3>
+          <span class="cap">插件离线，页面链接已禁用</span>
+        </div>
+        <div class="plugin-pages">
+          {{range .Pages}}
+          <div class="plugin-page unavailable">
+            <svg class="plugin-page-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h5"/></svg>
+            <span class="plugin-page-title">{{.Title}}</span>
+            <span class="plugin-page-url mono">{{if .URL}}{{.URL}}{{else}}（暂未提供地址）{{end}}</span>
+            <span class="badge muted">不可用</span>
+          </div>
+          {{end}}
+        </div>
+      </div>
+      {{end}}
       {{if not .CanStart}}<span class="hint">本机 runner 不可用：宿主不能启动这个插件，请手动启动它的进程，或配置 runner 后刷新本页。</span>{{end}}
       <p class="hint">离线插件不显示宿主服务、数据权限和设置；这些在插件注册上线后按插件 ID 合并显示在“在线会话”里。权限决定保存在宿主，插件下次注册时沿用。</p>
       <details class="section danger">
