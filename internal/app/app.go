@@ -17,8 +17,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
-	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/adapterruntime"
 	"github.com/wisdomLei/relaybot/internal/blobsign"
 	"github.com/wisdomLei/relaybot/internal/blobstore"
@@ -34,6 +32,8 @@ import (
 	"github.com/wisdomLei/relaybot/internal/pluginruntime"
 	"github.com/wisdomLei/relaybot/internal/store"
 	"github.com/wisdomLei/relaybot/internal/web"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // RunHost starts the message engine, the extension protocol and the admin
@@ -87,6 +87,11 @@ func RunHost(parent context.Context, cfg config.Config) error {
 	defer stop()
 	ctx, cancel := context.WithCancel(signalCtx)
 	defer cancel()
+
+	// The trigram index for text search is derived data. New databases and
+	// finished ones are ready immediately; an upgraded database backfills in the
+	// background while queries keep using the LIKE fallback.
+	st.StartFTSBackfill(ctx)
 
 	// The host binds the panel listener itself so it knows the actual address
 	// (particularly in "auto" mode) and can publish it in runtime.json.

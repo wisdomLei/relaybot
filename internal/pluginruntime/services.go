@@ -8,13 +8,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
-	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 	"github.com/wisdomLei/relaybot/internal/channelstatus"
 	"github.com/wisdomLei/relaybot/internal/domain"
 	"github.com/wisdomLei/relaybot/internal/extserver"
 	"github.com/wisdomLei/relaybot/internal/quoteref"
+	"github.com/wisdomLei/relaybot/sdk/channel"
+	"github.com/wisdomLei/relaybot/sdk/channel/protocol"
 )
 
 // hostServices is the complete v1 whitelist. Anything else is unsupported, not
@@ -79,6 +80,11 @@ func (r *Runtime) Call(ctx context.Context, session extserver.PluginSession, cap
 	return nil, fmt.Errorf("%w: host service %q", channel.ErrUnsupported, capability)
 }
 
+type historyCursor struct {
+	Timestamp time.Time `json:"timestamp"`
+	MessageID int64     `json:"messageId"`
+}
+
 type historyQuery struct {
 	ChannelID      string    `json:"channelId"`
 	ConversationID string    `json:"conversationId"`
@@ -88,7 +94,27 @@ type historyQuery struct {
 	Before         time.Time `json:"before"`
 	Limit          int       `json:"limit"`
 	Order          string    `json:"order"`
+	// Cursor is the previous page's nextCursor. Timestamp and messageId are a
+	// keyset position and must arrive together.
+	Cursor *historyCursor `json:"cursor"`
+	// Types matches message_type exactly and ORs the list; SenderIDs matches
+	// stored sender ids exactly. Both are optional.
+	Types           []string `json:"types"`
+	SenderIDs       []string `json:"senderIds"`
+	ExcludeRecalled bool     `json:"excludeRecalled"`
+	ExcludeSystem   bool     `json:"excludeSystem"`
 }
+
+const (
+	maxHistoryQueryRunes = 128
+	maxHistoryTypes      = 32
+	maxHistorySenderIDs  = 64
+	maxHistoryLimit      = 2000
+	// historyPageBudget caps the serialized page so a media-heavy group does
+	// not materialize a multi-megabyte response in the host. A single message
+	// over budget is still returned.
+	historyPageBudget = 3584 * 1024 // 3.5 MiB
+)
 
 func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, payload json.RawMessage) (json.RawMessage, error) {
 	var query historyQuery
@@ -141,9 +167,38 @@ func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, 
 		}
 		return json.Marshal(map[string]any{"messages": []historyMessage{toHistoryMessage(message)}})
 	}
+	cursor, err := parseHistoryCursor(query.Cursor)
+	if err != nil {
+		return nil, err
+	}
+	queryText := strings.TrimSpace(query.Query)
+	if utf8.RuneCountInString(queryText) > maxHistoryQueryRunes {
+		return nil, fmt.Errorf("%w: history.query query is longer than %d characters",
+			channel.ErrInvalid, maxHistoryQueryRunes)
+	}
+	types, err := normalizeHistoryList(query.Types, maxHistoryTypes, "types")
+	if err != nil {
+		return nil, err
+	}
+	senderIDs, err := normalizeHistoryList(query.SenderIDs, maxHistorySenderIDs, "senderIds")
+	if err != nil {
+		return nil, err
+	}
+	if channelID != "" {
+		for index, id := range senderIDs {
+			if !strings.Contains(id, "/") {
+				// A plugin may send the bare platform id it sees in a payload;
+				// stored sender ids carry the channel prefix.
+				senderIDs[index] = channelID + "/" + id
+			}
+		}
+	}
 	limit := query.Limit
-	if limit <= 0 || limit > 200 {
+	if limit <= 0 {
 		limit = 100
+	}
+	if limit > maxHistoryLimit {
+		limit = maxHistoryLimit
 	}
 	filter := domain.MessageFilter{
 		ChannelID: channelID,
@@ -153,13 +208,18 @@ func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, 
 		// would leak rows the plugin was never granted.
 		ConversationID:      query.ConversationID,
 		ConversationIDExact: true,
-		Query:               query.Query,
+		Query:               queryText,
+		Cursor:              cursor,
+		Types:               types,
+		SenderIDs:           senderIDs,
+		ExcludeRecalled:     query.ExcludeRecalled,
+		ExcludeSystem:       query.ExcludeSystem,
 		From:                query.After,
 		To:                  query.Before,
-		Limit:               limit,
+		// One extra row detects a next page without a second query.
+		Limit: limit + 1,
 	}
 	var messages []domain.Message
-	var err error
 	if strings.EqualFold(query.Order, "asc") {
 		messages, err = r.store.ListMessagesAscending(ctx, filter)
 	} else {
@@ -168,11 +228,93 @@ func (r *Runtime) historyQuery(ctx context.Context, pluginID, dataScope string, 
 	if err != nil {
 		return nil, err
 	}
-	result := make([]historyMessage, 0, len(messages))
-	for _, message := range messages {
-		result = append(result, toHistoryMessage(message))
+	hasMore := len(messages) > limit
+	if hasMore {
+		messages = messages[:limit]
+	} else if limit == maxHistoryLimit && len(messages) == limit {
+		// The store caps a single read at maxHistoryLimit, so the requested
+		// limit+1 arrived as exactly limit rows. Probe past the last row to keep
+		// hasMore truthful instead of silently ending a maximum-size page.
+		last := messages[len(messages)-1]
+		probe := filter
+		probe.Cursor = &domain.MessageCursor{Timestamp: last.Timestamp, ID: last.ID}
+		probe.Limit = 1
+		var extra []domain.Message
+		if strings.EqualFold(query.Order, "asc") {
+			extra, err = r.store.ListMessagesAscending(ctx, probe)
+		} else {
+			extra, err = r.store.SearchMessages(ctx, probe)
+		}
+		if err != nil {
+			return nil, err
+		}
+		hasMore = len(extra) > 0
 	}
-	return json.Marshal(map[string]any{"messages": result})
+	result := make([]historyMessage, 0, len(messages))
+	used := 0
+	for _, message := range messages {
+		item := toHistoryMessage(message)
+		encoded, err := json.Marshal(item)
+		if err != nil {
+			return nil, err
+		}
+		if len(result) > 0 && used+len(encoded) > historyPageBudget {
+			// The page is full by bytes even though rows remain; the cursor
+			// lets the caller continue.
+			hasMore = true
+			break
+		}
+		used += len(encoded)
+		result = append(result, item)
+	}
+	response := map[string]any{"messages": result, "hasMore": hasMore}
+	if hasMore && len(result) > 0 {
+		last := result[len(result)-1]
+		response["nextCursor"] = historyCursor{Timestamp: last.Timestamp, MessageID: last.MessageID}
+	}
+	return json.Marshal(response)
+}
+
+// normalizeHistoryList trims, drops empty entries, de-duplicates (keeping the
+// first position) and enforces the per-field item cap.
+func normalizeHistoryList(values []string, max int, field string) ([]string, error) {
+	result := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		value := strings.TrimSpace(raw)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		result = append(result, value)
+		if len(result) > max {
+			return nil, fmt.Errorf("%w: history.query %s accepts at most %d items",
+				channel.ErrInvalid, field, max)
+		}
+	}
+	return result, nil
+}
+
+// parseHistoryCursor requires both halves of the keyset position. An empty
+// object means "no cursor"; one half alone is an invalid request.
+func parseHistoryCursor(cursor *historyCursor) (*domain.MessageCursor, error) {
+	if cursor == nil {
+		return nil, nil
+	}
+	hasTime := !cursor.Timestamp.IsZero()
+	hasID := cursor.MessageID != 0
+	if hasTime != hasID {
+		return nil, fmt.Errorf("%w: history.query cursor requires timestamp and messageId together",
+			channel.ErrInvalid)
+	}
+	if !hasTime {
+		return nil, nil
+	}
+	if cursor.MessageID < 0 {
+		return nil, fmt.Errorf("%w: history.query cursor.messageId must be positive",
+			channel.ErrInvalid)
+	}
+	return &domain.MessageCursor{Timestamp: cursor.Timestamp, ID: cursor.MessageID}, nil
 }
 
 type historyMessage struct {

@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wisdomLei/relaybot/internal/domain"
 )
@@ -309,8 +310,12 @@ func (s *Store) recentContext(ctx context.Context, conversationID string, limit 
 // memory job, which must be able to walk an entire day without a fixed daily
 // message cap; SearchMessages deliberately returns newest first.
 func (s *Store) ListMessagesAscending(ctx context.Context, filter domain.MessageFilter) ([]domain.Message, error) {
-	where, args := messageWhere(filter)
-	limit := normalizeLimit(filter.Limit, 200, 500)
+	where, args := s.messageWhere(filter)
+	if clause, cursorArgs := cursorWhere(filter.Cursor, true); clause != "" {
+		where += " AND " + clause
+		args = append(args, cursorArgs...)
+	}
+	limit := normalizeLimit(filter.Limit, 200, 2000)
 	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
@@ -352,8 +357,12 @@ func (s *Store) ListMessagesAscending(ctx context.Context, filter domain.Message
 }
 
 func (s *Store) SearchMessages(ctx context.Context, filter domain.MessageFilter) ([]domain.Message, error) {
-	where, args := messageWhere(filter)
-	limit := normalizeLimit(filter.Limit, 100, 500)
+	where, args := s.messageWhere(filter)
+	if clause, cursorArgs := cursorWhere(filter.Cursor, false); clause != "" {
+		where += " AND " + clause
+		args = append(args, cursorArgs...)
+	}
+	limit := normalizeLimit(filter.Limit, 100, 2000)
 	offset := filter.Offset
 	if offset < 0 {
 		offset = 0
@@ -460,7 +469,7 @@ func (s *Store) MessageByExternalID(ctx context.Context, channelID, externalID s
 }
 
 func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilter, writer io.Writer) error {
-	where, args := messageWhere(filter)
+	where, args := s.messageWhere(filter)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.id, m.conversation_id,
 		       COALESCE(NULLIF(conv.title,''), NULLIF(gc.remark,''), NULLIF(gc.nickname,''),
@@ -517,7 +526,11 @@ func (s *Store) ExportMessagesCSV(ctx context.Context, filter domain.MessageFilt
 	return csvWriter.Error()
 }
 
-func messageWhere(filter domain.MessageFilter) (string, []any) {
+// messageWhere builds the shared WHERE clause. Types and SenderIDs are already
+// trimmed, de-duplicated and capped by the caller (pluginruntime for plugins);
+// the store only renders them as an IN list. The cursor is not included:
+// descending and ascending readers append their own comparison.
+func (s *Store) messageWhere(filter domain.MessageFilter) (string, []any) {
 	conditions := []string{"1=1"}
 	args := make([]any, 0, 8)
 	if filter.ChannelID != "" {
@@ -541,9 +554,41 @@ func messageWhere(filter domain.MessageFilter) (string, []any) {
 		conditions = append(conditions, `(m.sender_id = ? OR COALESCE(NULLIF(c.remark,''), NULLIF(rm.display_name,''), NULLIF(m.sender_name,''), NULLIF(rm.nickname,''), NULLIF(c.nickname,''), NULLIF(c.display_name,''), '') LIKE ? ESCAPE '\')`)
 		args = append(args, filter.SenderID, "%"+likeEscape(filter.SenderID)+"%")
 	}
-	if filter.Query != "" {
-		conditions = append(conditions, "body LIKE ? ESCAPE '\\'")
-		args = append(args, "%"+likeEscape(filter.Query)+"%")
+	if len(filter.Types) > 0 {
+		conditions = append(conditions, "m.message_type IN ("+placeholders(len(filter.Types))+")")
+		for _, value := range filter.Types {
+			args = append(args, value)
+		}
+	}
+	if len(filter.SenderIDs) > 0 {
+		conditions = append(conditions, "m.sender_id IN ("+placeholders(len(filter.SenderIDs))+")")
+		for _, value := range filter.SenderIDs {
+			args = append(args, value)
+		}
+	}
+	if filter.ExcludeRecalled {
+		conditions = append(conditions, "m.recalled=0")
+	}
+	if filter.ExcludeSystem {
+		conditions = append(conditions, "m.message_type<>'system'")
+	}
+	if query := strings.TrimSpace(filter.Query); query != "" {
+		if utf8.RuneCountInString(query) >= 3 && s.ftsReady.Load() {
+			// The whole string is one quoted phrase, so FTS operators in the
+			// input stay literal. With the trigram tokenizer the phrase is a
+			// substring match over body and ai_text.
+			conditions = append(conditions,
+				"m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)")
+			args = append(args, ftsPhrase(query))
+		} else {
+			// Short queries cannot be served by a trigram index, and an
+			// unfinished backfill would silently miss historical rows. Both fall
+			// back to a literal LIKE over the same two columns.
+			pattern := "%" + likeEscape(query) + "%"
+			conditions = append(conditions,
+				`(m.body LIKE ? ESCAPE '\' OR m.ai_text LIKE ? ESCAPE '\')`)
+			args = append(args, pattern, pattern)
+		}
 	}
 	if !filter.From.IsZero() {
 		conditions = append(conditions, "timestamp>=?")
@@ -556,6 +601,27 @@ func messageWhere(filter domain.MessageFilter) (string, []any) {
 	return "WHERE " + strings.Join(conditions, " AND "), args
 }
 
+// cursorWhere renders the keyset comparison for one direction. A cursor missing
+// either half is ignored rather than producing a window from an unset position.
+func cursorWhere(cursor *domain.MessageCursor, ascending bool) (string, []any) {
+	if cursor == nil || cursor.Timestamp.IsZero() || cursor.ID <= 0 {
+		return "", nil
+	}
+	stamp := formatTime(cursor.Timestamp)
+	if ascending {
+		return "(m.timestamp > ? OR (m.timestamp = ? AND m.id > ?))",
+			[]any{stamp, stamp, cursor.ID}
+	}
+	return "(m.timestamp < ? OR (m.timestamp = ? AND m.id < ?))",
+		[]any{stamp, stamp, cursor.ID}
+}
+
+// ftsPhrase wraps a user string as one FTS5 phrase. Doubling embedded quotes
+// keeps the input literal: *, -, : and friends never become query syntax.
+func ftsPhrase(value string) string {
+	return `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+}
+
 func likeEscape(value string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
 }
@@ -563,7 +629,10 @@ func likeEscape(value string) string {
 // CountMessages returns the number of rows a SearchMessages query would match,
 // so the page can size its pager without loading every row.
 func (s *Store) CountMessages(ctx context.Context, filter domain.MessageFilter) (int, error) {
-	where, args := messageWhere(filter)
+	// A pager count must not shrink when the caller pages with a cursor, so the
+	// cursor is deliberately ignored here.
+	filter.Cursor = nil
+	where, args := s.messageWhere(filter)
 	var total int
 	err := s.db.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM messages m

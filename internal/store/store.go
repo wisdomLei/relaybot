@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -20,6 +21,12 @@ type Store struct {
 
 	readMu sync.Mutex
 	readDB *sql.DB
+
+	// ftsReady is the atomic read side of the FTS backfill state: query paths
+	// use trigram FTS only after the historical rows are indexed, and fall back
+	// to LIKE until then.
+	ftsReady        atomic.Bool
+	ftsBackfillOnce sync.Once
 }
 
 func Open(path string) (*Store, error) {
@@ -48,6 +55,10 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("ping sqlite: %w", err)
 	}
 	if err := store.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := store.initFTSState(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -284,6 +295,25 @@ CREATE TABLE IF NOT EXISTS error_logs (
 CREATE INDEX IF NOT EXISTS idx_error_time ON error_logs(created_at DESC);
 
 INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, CURRENT_TIMESTAMP);
+
+-- Trigram FTS over the readable text. The external-content table stores only
+-- the index; the triggers keep it in step with messages. Trigram gives literal
+-- substring matching for Chinese without a tokenizer dictionary.
+CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+	body, ai_text,
+	content='messages', content_rowid='id',
+	tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+	INSERT INTO messages_fts(rowid, body, ai_text) VALUES (new.id, new.body, new.ai_text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, body, ai_text) VALUES('delete', old.id, old.body, old.ai_text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF body, ai_text ON messages BEGIN
+	INSERT INTO messages_fts(messages_fts, rowid, body, ai_text) VALUES('delete', old.id, old.body, old.ai_text);
+	INSERT INTO messages_fts(rowid, body, ai_text) VALUES (new.id, new.body, new.ai_text);
+END;
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("migrate sqlite: %w", err)

@@ -233,11 +233,11 @@ v1 只提供上表服务；未列出的能力不属于 v1。
 
 ### 5.1 历史
 
-`history.query` 返回本渠道（或已获全量数据权限时的任意渠道）消息，按时间过滤，
-`limit` 由宿主上限截断。返回时关联宿主已知的最新发送者名；会话名随
-`conversationName` 一并返回。
+`history.query` 返回本渠道（或已获全量数据权限时的任意渠道）消息，排序固定为
+`(timestamp, 宿主行 id)`，`limit` 由宿主上限截断。返回时关联宿主已知的最新
+发送者名；会话名随 `conversationName` 一并返回。
 
-请求字段：
+请求字段（全部可选）：
 
 ```json
 {
@@ -245,25 +245,90 @@ v1 只提供上表服务；未列出的能力不属于 v1。
   "conversationId": "wechat:default/123",
   "messageId": 42,
   "query": "关键词",
-  "after": "…",
-  "before": "…",
+  "after": "2026-12-01T00:00:00Z",
+  "before": "2026-12-02T00:00:00Z",
   "limit": 100,
-  "order": "desc"
+  "order": "desc",
+  "cursor": { "timestamp": "2026-12-09T00:00:03.12Z", "messageId": 88123 },
+  "types": ["text", "image"],
+  "senderIds": ["wxid_alice", "wechat:default/wxid_bob"],
+  "excludeRecalled": false,
+  "excludeSystem": false
 }
 ```
 
-- `messageId` 存在时直接返回这一条，其他过滤条件不参与；
-- `query` 对正文做包含匹配；
-- `conversationId` 是精确过滤；
-- 默认数据权限是 `scoped`：必须同时给 `channelId` 和 `conversationId`，且会话
-  在插件访问名单内；`dataScope=all` 才可省略 `channelId`，见 5.5。
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `channelId` | 空 | scoped 权限下必填；`dataScope=all` 时可省略 |
+| `conversationId` | 空 | 精确匹配存储的会话身份；scoped 权限下必填 |
+| `messageId` | 0 | 直查模式：只按宿主行 id 返回一条，忽略其他过滤和新参数，响应不含 `hasMore`/`nextCursor` |
+| `after` / `before` | 空 | RFC3339，含端点 |
+| `order` | `desc` | `desc` 或 `asc` |
+| `limit` | 100 | `<=0` 取 100；`>2000` 截到 2000。旧版的「>200 重置为 100」已改为截断，200–2000 按请求返回 |
+| `cursor` | 空 | 上一页的 `nextCursor` 原样回传；`timestamp` 和 `messageId` 必须同时给或同时不给，只给一个返回参数错误 |
+| `query` | 空 | body 或 ai_text 的字面子串，见下 |
+| `types` | 空 | 精确匹配 `message_type`，数组内 OR；空数组不过滤；最多 32 项 |
+| `senderIds` | 空 | 精确匹配存储的 sender id，数组内 OR；空数组不过滤；最多 64 项 |
+| `excludeRecalled` | false | true 时排除 `recalled=1` |
+| `excludeSystem` | false | true 时排除 `message_type='system'` |
+
+`query` 语义：
+
+- 两端空白去除；空串不过滤；超过 128 个字符（按 rune 计）返回参数错误。
+- 匹配 `body` 或 `ai_text` 的**字面子串**，不做分词、不支持通配符；`%`、`_`、
+  `\` 都按普通字符处理。
+- 长度 ≥3 个字符时走 trigram 全文索引；1–2 个字符走 LIKE 范围扫描。两条路径
+  结果一致，只是短查询更慢，建议始终带 `conversationId` 和时间窗。
+- ASCII 大小写不敏感（FTS 索引和 LIKE 都折叠 ASCII 大小写）；中文没有大小写。
+- 不提供相关度排序，结果仍按 `(timestamp, id)` 排序。
+- 与旧版相比是超集：旧版只匹配 `body`，现在 `ai_text` 也能命中（例如图片、
+  语音的可读描述）。旧调用只会多命中，不会少命中。
+
+`types` 的已知值：`text`、`image`、`file`、`voice`、`video`、`mixed`、`notice`、
+`system`。适配器自定义段类型按字面值匹配；未知值不报错，只是可能查不到。
+
+`senderIds` 接受两种写法：带渠道前缀的存储 id（`wechat:default/wxid_alice`，
+也就是消息里 `sender.id` 的值），或裸 id（`wxid_alice`，宿主在 `channelId`
+非空时补成 `channelId + "/" + id`）。已经是「渠道前缀」形式的 id 原样使用。
+这里默认按**精确值**比较，不复用面板搜索框「id 或名字模糊匹配」的语义。
+
+`excludeSystem` 映射为 `message_type <> 'system'`，只排除宿主的中性系统事件；
+`notice`（群公告类）不算系统消息。微信 type 51（已读/同步）在适配器入库前就被
+丢弃，宿主库里不存在，因此不需要也不会处理原始 51。
+
+第一期不提供 `direction` 过滤；消息里的 `direction` 字段仍然返回。
+
+分页：`cursor` 只负责定位，`after`/`before` 只限定范围，两者可以同时使用。
+keyset 严格按 `(timestamp, id)` 比较，同时间戳不丢不重。翻页期间才写入、且
+时间戳早于游标的消息会被跳过；需要完整窗口时请用闭合的 `after`/`before`。
+
+响应：
+
+```json
+{
+  "messages": [ "…" ],
+  "hasMore": true,
+  "nextCursor": { "timestamp": "2026-12-09T00:00:03.12Z", "messageId": 88123 }
+}
+```
+
+- `hasMore`：是否还有下一页。列表模式总会返回，`messageId` 直查模式不返回。
+- `nextCursor`：本页最后一条的位置（`asc` 和 `desc` 都用最后一条）；仅在
+  `hasMore=true` 时返回，未返回时省略。
+- 页大小还有 3.5 MiB（序列化后）的软预算：逐条累加序列化结果，超预算就截断并
+  置 `hasMore=true`；单条超预算时仍返回这一条。正常文本页到不了这个量级。
+- 旧宿主没有 `hasMore` 字段时，插件应按 `false` 处理；旧插件忽略新增字段即可。
 
 每条消息包含 `conversationName`、`mentions`、`replyTo` 和完整 `quote`
 （`ref` / `sender` / `segments` / `text`）。`mentions` 的 ID 和 `quote` 内的
-ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字节。
+ID 都是宿主作用域 ID；引用媒体只给 blob/url 引用，不内联字节。每条消息的字段
+与 1.2.x 完全一致，没有 compact 或删减。
 
 每条消息还带 `externalId`：平台侧消息 id（例如微信 msgid）。`messageId` 仍是
 宿主行 id，两者不能混用；宿主没有平台 id 时省略该字段。
+
+默认数据权限是 `scoped`：必须同时给 `channelId` 和 `conversationId`，且会话
+在插件访问名单内；`dataScope=all` 才可省略 `channelId`，见 5.5。
 
 `history.get` 的消息不存在时返回 `not_found`。
 

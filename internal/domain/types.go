@@ -94,6 +94,14 @@ type Conversation struct {
 	Title    string `json:"title,omitempty"`
 }
 
+// MessageCursor is a keyset position in (timestamp, id) order. It is not part
+// of MessageFilter.where: descending and ascending readers append the
+// comparison themselves because the direction flips the inequality.
+type MessageCursor struct {
+	Timestamp time.Time
+	ID        int64
+}
+
 type MessageFilter struct {
 	ChannelID      string
 	ConversationID string
@@ -103,11 +111,25 @@ type MessageFilter struct {
 	// plugin contract promises exact conversation filtering.
 	ConversationIDExact bool
 	SenderID            string
-	Query               string
-	From                time.Time
-	To                  time.Time
-	Limit               int
-	Offset              int
+	// SenderIDs matches whole stored sender ids exactly and ORs the list. It
+	// is a different field from SenderID, whose panel semantics also match a
+	// resolved display name.
+	SenderIDs []string
+	// Types matches message_type exactly and ORs the list. An empty list does
+	// not filter.
+	Types []string
+	// ExcludeRecalled drops rows with recalled=1; ExcludeSystem drops
+	// message_type='system'.
+	ExcludeRecalled bool
+	ExcludeSystem   bool
+	// Query matches a literal substring of body or ai_text. Messages.go picks
+	// FTS or LIKE depending on the query length and index readiness.
+	Query  string
+	Cursor *MessageCursor
+	From   time.Time
+	To     time.Time
+	Limit  int
+	Offset int
 }
 
 type Stats struct {

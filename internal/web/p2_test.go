@@ -5,15 +5,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wisdomLei/relaybot/sdk/channel"
 	"github.com/wisdomLei/relaybot/internal/blobstore"
 	"github.com/wisdomLei/relaybot/internal/domain"
+	"github.com/wisdomLei/relaybot/sdk/channel"
 )
 
 // newMediaServer returns a test server with a real blobstore, plus the media
@@ -237,6 +238,30 @@ func TestMessagesPageRendersMediaLinks(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Fatalf("messages page missing %q", want)
 		}
+	}
+}
+
+// The panel search box shares the plugin query path, so a match in ai_text (the
+// readable form of a non-text message) must appear even when the raw body has
+// no such text.
+func TestMessagesPageSearchesAIText(t *testing.T) {
+	server := newTestServer(t)
+	message := messageForTest("wechat:a", "m-ai-text", "[]")
+	message.MessageType = "image"
+	message.Body = `<msg><img aeskey="secret"/></msg>`
+	message.AIText = "周会纪要图片说明"
+	if _, _, err := server.store.SaveMessage(t.Context(), message); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder,
+		authenticatedRequest(t, "/messages?q="+url.QueryEscape("周会纪要")))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d", recorder.Code)
+	}
+	if body := recorder.Body.String(); !strings.Contains(body, "aeskey") {
+		t.Fatal("messages page did not return the row matched through ai_text")
 	}
 }
 
