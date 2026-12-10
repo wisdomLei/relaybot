@@ -7,6 +7,7 @@ license text ships with the module itself; this file records the attribution.
 | Module | Version | License | Copyright |
 | --- | --- | --- | --- |
 | github.com/dop251/goja | v0.0.0-20261203221755-2444fb574d84 | MIT | Copyright (c) 2016 Dmitry Panov; Copyright (c) 2012 Robert Krimen |
+| github.com/wisdomLei/relaybot/sdk | v0.1.1 | MIT | Copyright (c) 2026 RelayBot contributors |
 | golang.org/x/crypto | v0.58.0 | BSD-3-Clause | Copyright 2009 The Go Authors |
 | golang.org/x/sys | v0.49.0 | BSD-3-Clause | Copyright 2009 The Go Authors |
 | modernc.org/sqlite | v1.62.0 | BSD-3-Clause | Copyright (c) 2017 The Sqlite Authors |
